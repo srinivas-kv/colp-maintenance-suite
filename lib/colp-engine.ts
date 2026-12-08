@@ -1,74 +1,42 @@
-export type TableName = 'fca_ore_color_lookup' | 'fca_ore_drivetype_lookup';
-export type ActionType = 'INSERT' | 'UPDATE' | 'DELETE';
+import { ColpRow, TABLE_COLUMNS } from '@/types/colp';
 
-export interface ColpRow {
-    id: string;
-    action: ActionType;
-    table: TableName;
-    make: string;
-    model: string;
-    year: string;
-    trim_desc: string;
-    drive_type: string;
-    cab_style: string;
-    cab_style_name: string;
-    seating_capacity: string;
-    seating_name: string;
-    doors: string;
-    base_price: string;
-    color_code: string;
-    color_description: string;
-    color_type: string;
-    is_default: string;
-    limit: string;
-    // Dynamic UPDATE fields: { columnName: newValue }
-    updateSet: Record<string, string>;
-    // Image extractor fields
-    t1ImageUrl: string;
-    customCdnPath?: string;
-}
+let rowIdCounter = 1;
+export const getNextRowId = () => `row-${rowIdCounter++}`;
 
-export const TABLE_COLUMNS: Record<TableName, (keyof ColpRow)[]> = {
-    fca_ore_color_lookup: [
-        'make',
-        'model',
-        'year',
-        'trim_desc',
-        'drive_type',
-        'cab_style',
-        'color_code',
-        'color_description',
-        'color_type',
-        'is_default',
-    ],
-    fca_ore_drivetype_lookup: [
-        'make',
-        'model',
-        'year',
-        'trim_desc',
-        'drive_type',
-        'cab_style',
-        'cab_style_name',
-        'seating_capacity',
-        'seating_name',
-        'doors',
-        'base_price',
-    ],
-};
+export const createEmptyRow = (template?: Partial<ColpRow>): ColpRow => ({
+    id: getNextRowId(),
+    action: template?.action || 'INSERT',
+    table: template?.table || 'fca_ore_color_lookup',
+    make: template?.make || 'RAM',
+    model: template?.model || '',
+    year: template?.year || '2027',
+    trim_desc: template?.trim_desc || '',
+    drive_type: template?.drive_type || '',
+    cab_style: template?.cab_style || '',
+    cab_style_name: template?.cab_style_name || '',
+    seating_capacity: template?.seating_capacity || '',
+    seating_name: template?.seating_name || '',
+    doors: template?.doors || '',
+    base_price: template?.base_price || '',
+    color_code: template?.color_code || '',
+    color_description: template?.color_description || '',
+    color_type: template?.color_type || 'M',
+    is_default: template?.is_default || 'N',
+    limit: template?.limit || '',
+    updateSet: template?.updateSet ? { ...template.updateSet } : {},
+    t1ImageUrl: template?.t1ImageUrl || '',
+});
 
 export const escSql = (val: string) => val.trim().replace(/'/g, "''");
 
 export function generateSqlForRow(row: ColpRow): string {
     const validCols = TABLE_COLUMNS[row.table];
 
-    // Helper to build WHERE clause from non-empty valid columns
     const buildWhere = () => {
         const clauses: string[] = [];
         for (const col of validCols) {
             const val = String(row[col] ?? '').trim();
-            if (val !== '') {
-                clauses.push(`${col} = '${escSql(val)}'`);
-            }
+            if (val !== '') clauses.push(`${col} = '${escSql(val)}'`);
         }
         return clauses.join(' AND ');
     };
@@ -94,7 +62,6 @@ export function generateSqlForRow(row: ColpRow): string {
         return `INSERT INTO ${row.table} (${cols.join(', ')}) VALUES (${vals.join(', ')});`;
     }
 
-    // Dynamic UPDATE
     const setClauses = Object.entries(row.updateSet || {})
         .filter(([col, val]) => validCols.includes(col as keyof ColpRow) && val.trim() !== '')
         .map(([col, val]) => {
@@ -103,7 +70,7 @@ export function generateSqlForRow(row: ColpRow): string {
         });
 
     if (setClauses.length === 0) {
-        return `-- SKIPPED UPDATE: Select at least one SET column and new value`;
+        return `-- SKIPPED UPDATE: Add at least one SET column and new value`;
     }
 
     const where = buildWhere();
@@ -113,6 +80,12 @@ export function generateSqlForRow(row: ColpRow): string {
 
     const limitClause = row.limit.trim() ? ` LIMIT ${row.limit.trim()}` : '';
     return `UPDATE ${row.table} SET ${setClauses.join(', ')} WHERE ${where}${limitClause};`;
+}
+
+export function buildOrderedSql(rows: ColpRow[]): string {
+    return ['DELETE', 'UPDATE', 'INSERT']
+        .flatMap((act) => rows.filter((r) => r.action === act).map(generateSqlForRow))
+        .join('\n');
 }
 
 export function buildAutoCdnPath(row: ColpRow): string {
@@ -126,7 +99,6 @@ export function buildAutoCdnPath(row: ColpRow): string {
     return `https://d3o40wwl2vh905.cloudfront.net//customorderbuild//color_trim//${make}//${model}//${year}//${trim}//${color}.png`;
 }
 
-// Direct port of your PowerShell Get-Folder function
 export function getFolderFromCdn(cdn: string): string {
     const u = cdn.replace(/\\\//g, '/');
     const idx = u.indexOf('color_trim/');
@@ -137,4 +109,13 @@ export function getFolderFromCdn(cdn: string): string {
         parts.pop();
     }
     return parts.join('/');
+}
+
+export function downloadFile(content: BlobPart, filename: string, type = 'text/plain') {
+    const blob = new Blob([content], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
 }

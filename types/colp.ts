@@ -1,0 +1,80 @@
+export type TableName = 'fca_ore_color_lookup' | 'fca_ore_drivetype_lookup';
+export type ActionType = 'INSERT' | 'UPDATE' | 'DELETE';
+export type ActiveTab = 'entry' | 'sql' | 'images';
+
+export interface ColpRow {
+    id: string;
+    action: ActionType;
+    table: TableName;
+    make: string;
+    model: string;
+    year: string;
+    trim_desc: string;
+    drive_type: string;
+    cab_style: string;
+    cab_style_name: string;
+    seating_capacity: string;
+    seating_name: string;
+    doors: string;
+    base_price: string;
+    color_code: string;
+    color_description: string;
+    color_type: string;
+    is_default: string;
+    limit: string;
+    updateSet: Record<string, string>;
+    t1ImageUrl: string;
+    customCdnPath?: string;
+}
+
+export const MAKES = ['RAM', 'JEEP', 'CHRYSLER', 'DODGE', 'FIAT', 'ALFA ROMEO'];
+
+export const TABLE_COLUMNS: Record<TableName, (keyof ColpRow)[]> = {
+    fca_ore_color_lookup: [
+        'make',
+        'model',
+        'year',
+        'trim_desc',
+        'drive_type',
+        'cab_style',
+        'color_code',
+        'color_description',
+        'color_type',
+        'is_default',
+    ],
+    fca_ore_drivetype_lookup: [
+        'make',
+        'model',
+        'year',
+        'trim_desc',
+        'drive_type',
+        'cab_style',
+        'cab_style_name',
+        'seating_capacity',
+        'seating_name',
+        'doors',
+        'base_price',
+    ],
+};
+
+export const GRID_COLS: { key: keyof ColpRow; label: string; width: string }[] = [
+    { key: 'action', label: 'Action', width: 'min-w-[120px]' },
+    { key: 'table', label: 'Table', width: 'min-w-[230px]' },
+    { key: 'make', label: 'Make', width: 'min-w-[140px]' },
+    { key: 'model', label: 'Model', width: 'min-w-[160px]' },
+    { key: 'year', label: 'Year', width: 'min-w-[85px]' },
+    { key: 'trim_desc', label: 'Trim', width: 'min-w-[180px]' },
+    { key: 'drive_type', label: 'Drive Type', width: 'min-w-[115px]' },
+    { key: 'cab_style', label: 'Cab Style', width: 'min-w-[190px]' },
+    { key: 'cab_style_name', label: 'Cab Style Name', width: 'min-w-[160px]' },
+    { key: 'seating_capacity', label: 'Seating Capacity', width: 'min-w-[115px]' },
+    { key: 'seating_name', label: 'Seating Name', width: 'min-w-[140px]' },
+    { key: 'doors', label: 'Doors', width: 'min-w-[85px]' },
+    { key: 'base_price', label: 'Base Price', width: 'min-w-[120px]' },
+    { key: 'color_code', label: 'Color Code', width: 'min-w-[115px]' },
+    { key: 'color_description', label: 'Color Description', width: 'min-w-[230px]' },
+    { key: 'color_type', label: 'Color Type', width: 'min-w-[105px]' },
+    { key: 'is_default', label: 'Is Default', width: 'min-w-[105px]' },
+    { key: 'limit', label: 'Limit', width: 'min-w-[80px]' },
+    { key: 't1ImageUrl', label: 'T1ImageUrl', width: 'min-w-[300px]' },
+];
