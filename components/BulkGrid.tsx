@@ -1,7 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Copy, Layers, Plus, Sparkles, Trash2, Wand2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Layers,
+  Plus,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
 import {
   ActionType,
   ColpRow,
@@ -32,6 +41,12 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
   const [showColorModal, setShowColorModal] = useState(false);
   const [colorPasteText, setColorPasteText] = useState('');
 
+  // Edge-hover auto-scroll refs & state
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
   const visibleCols = GRID_COLS.filter((c) => {
     if (tableFilter === 'fca_ore_color_lookup') {
       return !['cab_style_name', 'seating_capacity', 'seating_name', 'doors', 'base_price'].includes(c.key);
@@ -41,6 +56,56 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
     }
     return true;
   });
+
+  const updateScrollBounds = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  const stopAutoScroll = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const startAutoScroll = useCallback(
+    (direction: 'left' | 'right') => {
+      stopAutoScroll();
+      const speed = 10; // Smooth, readable glide speed (px per frame)
+
+      const step = () => {
+        const el = scrollRef.current;
+        if (!el) return;
+        el.scrollLeft += direction === 'right' ? speed : -speed;
+        updateScrollBounds();
+
+        const atStart = direction === 'left' && el.scrollLeft <= 0;
+        const atEnd =
+          direction === 'right' && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+
+        if (atStart || atEnd) {
+          stopAutoScroll();
+          return;
+        }
+        rafRef.current = requestAnimationFrame(step);
+      };
+
+      rafRef.current = requestAnimationFrame(step);
+    },
+    [stopAutoScroll, updateScrollBounds]
+  );
+
+  useEffect(() => {
+    updateScrollBounds();
+    window.addEventListener('resize', updateScrollBounds);
+    return () => {
+      window.removeEventListener('resize', updateScrollBounds);
+      stopAutoScroll();
+    };
+  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length]);
 
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -282,162 +347,196 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
         </div>
       </div>
 
-      {/* Spreadsheet Grid */}
-      <div className="overflow-auto rounded-2xl border border-slate-200 bg-white shadow-sm min-h-[460px] max-h-[68vh]">
-        <table className="w-max min-w-full border-collapse text-sm">
-          <thead className="sticky top-0 z-10 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
-            <tr>
-              <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">
-                <input
-                  type="checkbox"
-                  checked={rows.length > 0 && selectedIds.size === rows.length}
-                  onChange={toggleSelectAll}
-                  className="rounded border-slate-500"
-                />
-              </th>
-              <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">#</th>
-              {visibleCols.map((col) => (
-                <th
-                  key={col.key}
-                  className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${col.width}`}
-                >
-                  {col.label}
+      {/* Spreadsheet Grid Wrapper with Edge-Hover Auto-Scroll */}
+      <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        {/* Left Edge Hover Auto-Scroll Zone */}
+        {canScrollLeft && (
+          <div
+            onMouseEnter={() => startAutoScroll('left')}
+            onMouseLeave={stopAutoScroll}
+            title="Hover to scroll left"
+            className="absolute bottom-0 left-0 top-0 z-20 flex w-9 cursor-w-resize items-center justify-center bg-gradient-to-r from-slate-900/15 to-transparent transition-opacity hover:from-blue-600/25"
+          >
+            <div className="rounded-full bg-white/90 p-1 text-slate-700 shadow-sm">
+              <ChevronLeft className="h-4 w-4" />
+            </div>
+          </div>
+        )}
+
+        {/* Right Edge Hover Auto-Scroll Zone */}
+        {canScrollRight && (
+          <div
+            onMouseEnter={() => startAutoScroll('right')}
+            onMouseLeave={stopAutoScroll}
+            title="Hover to scroll right"
+            className="absolute bottom-0 right-0 top-0 z-20 flex w-9 cursor-e-resize items-center justify-center bg-gradient-to-l from-slate-900/15 to-transparent transition-opacity hover:from-blue-600/25"
+          >
+            <div className="rounded-full bg-white/90 p-1 text-slate-700 shadow-sm">
+              <ChevronRight className="h-4 w-4" />
+            </div>
+          </div>
+        )}
+
+        <div
+          ref={scrollRef}
+          onScroll={updateScrollBounds}
+          className="overflow-auto min-h-[460px] max-h-[68vh]"
+        >
+          <table className="w-max min-w-full border-collapse text-sm">
+            <thead className="sticky top-0 z-10 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
+              <tr>
+                <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">
+                  <input
+                    type="checkbox"
+                    checked={rows.length > 0 && selectedIds.size === rows.length}
+                    onChange={toggleSelectAll}
+                    className="rounded border-slate-500"
+                  />
                 </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {rows.map((row, rIdx) => (
-              <React.Fragment key={row.id}>
-                <tr className={selectedIds.has(row.id) ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}>
-                  <td className="border-r border-slate-200 p-2 text-center">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(row.id)}
-                      onChange={() => toggleSelect(row.id)}
-                    />
-                  </td>
-                  <td className="border-r border-slate-200 p-2 text-center font-mono text-xs text-slate-400">
-                    {rIdx + 1}
-                  </td>
-                  {visibleCols.map((col, cIdx) => {
-                    const val = String(row[col.key] ?? '');
-                    return (
-                      <td key={col.key} className={`border-r border-slate-200 p-0 ${col.width}`}>
-                        {col.key === 'action' ? (
+                <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">#</th>
+                {visibleCols.map((col) => (
+                  <th
+                    key={col.key}
+                    className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${col.width}`}
+                  >
+                    {col.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {rows.map((row, rIdx) => (
+                <React.Fragment key={row.id}>
+                  <tr className={selectedIds.has(row.id) ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}>
+                    <td className="border-r border-slate-200 p-2 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(row.id)}
+                        onChange={() => toggleSelect(row.id)}
+                      />
+                    </td>
+                    <td className="border-r border-slate-200 p-2 text-center font-mono text-xs text-slate-400">
+                      {rIdx + 1}
+                    </td>
+                    {visibleCols.map((col, cIdx) => {
+                      const val = String(row[col.key] ?? '');
+                      return (
+                        <td key={col.key} className={`border-r border-slate-200 p-0 ${col.width}`}>
+                          {col.key === 'action' ? (
+                            <select
+                              value={row.action}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { action: e.target.value as ActionType })}
+                              className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
+                            >
+                              <option value="INSERT">INSERT</option>
+                              <option value="UPDATE">UPDATE</option>
+                              <option value="DELETE">DELETE</option>
+                            </select>
+                          ) : col.key === 'table' ? (
+                            <select
+                              value={row.table}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { table: e.target.value as TableName })}
+                              className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
+                            >
+                              <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
+                              <option value="fca_ore_drivetype_lookup">fca_ore_drivetype_lookup</option>
+                            </select>
+                          ) : col.key === 'make' ? (
+                            <select
+                              value={row.make}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { make: e.target.value })}
+                              className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
+                            >
+                              {MAKES.map((m) => (
+                                <option key={m} value={m}>{m}</option>
+                              ))}
+                            </select>
+                          ) : col.key === 'color_type' ? (
+                            <select
+                              value={row.color_type}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
+                              className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                            >
+                              <option value=""></option>
+                              <option value="M">M</option>
+                              <option value="D">D</option>
+                              <option value="L">L</option>
+                            </select>
+                          ) : col.key === 'is_default' ? (
+                            <select
+                              value={row.is_default}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
+                              className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                            >
+                              <option value=""></option>
+                              <option value="Y">Y</option>
+                              <option value="N">N</option>
+                            </select>
+                          ) : (
+                            <input
+                              value={val}
+                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                              onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
+                              className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50"
+                            />
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+
+                  {row.action === 'UPDATE' && (
+                    <tr className="bg-amber-50/80">
+                      <td colSpan={visibleCols.length + 2} className="border-b border-amber-200 px-4 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
                           <select
-                            value={row.action}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { action: e.target.value as ActionType })}
-                            className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) updateSetField(row.id, e.target.value, '');
+                              e.target.value = '';
+                            }}
+                            className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium"
                           >
-                            <option value="INSERT">INSERT</option>
-                            <option value="UPDATE">UPDATE</option>
-                            <option value="DELETE">DELETE</option>
-                          </select>
-                        ) : col.key === 'table' ? (
-                          <select
-                            value={row.table}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { table: e.target.value as TableName })}
-                            className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
-                          >
-                            <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
-                            <option value="fca_ore_drivetype_lookup">fca_ore_drivetype_lookup</option>
-                          </select>
-                        ) : col.key === 'make' ? (
-                          <select
-                            value={row.make}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { make: e.target.value })}
-                            className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
-                          >
-                            {MAKES.map((m) => (
-                              <option key={m} value={m}>{m}</option>
+                            <option value="">+ Add SET Column</option>
+                            {TABLE_COLUMNS[row.table].map((c) => (
+                              <option key={c} value={c}>{c}</option>
                             ))}
                           </select>
-                        ) : col.key === 'color_type' ? (
-                          <select
-                            value={row.color_type}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
-                            className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
-                          >
-                            <option value=""></option>
-                            <option value="M">M</option>
-                            <option value="D">D</option>
-                            <option value="L">L</option>
-                          </select>
-                        ) : col.key === 'is_default' ? (
-                          <select
-                            value={row.is_default}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
-                            className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
-                          >
-                            <option value=""></option>
-                            <option value="Y">Y</option>
-                            <option value="N">N</option>
-                          </select>
-                        ) : (
-                          <input
-                            value={val}
-                            onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                            onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
-                            className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50"
-                          />
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-
-                {row.action === 'UPDATE' && (
-                  <tr className="bg-amber-50/80">
-                    <td colSpan={visibleCols.length + 2} className="border-b border-amber-200 px-4 py-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
-                        <select
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) updateSetField(row.id, e.target.value, '');
-                            e.target.value = '';
-                          }}
-                          className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium"
-                        >
-                          <option value="">+ Add SET Column</option>
-                          {TABLE_COLUMNS[row.table].map((c) => (
-                            <option key={c} value={c}>{c}</option>
-                          ))}
-                        </select>
-                        {Object.entries(row.updateSet).map(([col, v]) => (
-                          <span
-                            key={col}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 shadow-xs"
-                          >
-                            <strong className="font-mono text-amber-900">{col} =</strong>
-                            <input
-                              value={v}
-                              onChange={(e) => updateSetField(row.id, col, e.target.value)}
-                              placeholder="New value"
-                              className="w-28 border-b border-slate-300 px-1 outline-none focus:border-amber-600"
-                            />
-                            <button
-                              onClick={() => removeSetField(row.id, col)}
-                              className="font-bold text-rose-500 hover:text-rose-700"
+                          {Object.entries(row.updateSet).map(([col, v]) => (
+                            <span
+                              key={col}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 shadow-xs"
                             >
-                              ×
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </React.Fragment>
-            ))}
-          </tbody>
-        </table>
+                              <strong className="font-mono text-amber-900">{col} =</strong>
+                              <input
+                                value={v}
+                                onChange={(e) => updateSetField(row.id, col, e.target.value)}
+                                placeholder="New value"
+                                className="w-28 border-b border-slate-300 px-1 outline-none focus:border-amber-600"
+                              />
+                              <button
+                                onClick={() => removeSetField(row.id, col)}
+                                className="font-bold text-rose-500 hover:text-rose-700"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Color Multiplier Modal */}
