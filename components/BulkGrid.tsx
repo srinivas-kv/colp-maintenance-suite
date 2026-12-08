@@ -74,7 +74,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
   const startAutoScroll = useCallback(
     (direction: 'left' | 'right') => {
       stopAutoScroll();
-      const speed = 3; // Smooth, readable glide speed (px per frame)
+      const speed = 4; // Smooth, readable glide speed (px per frame)
 
       const step = () => {
         const el = scrollRef.current;
