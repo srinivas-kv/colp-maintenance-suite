@@ -4,8 +4,8 @@ export type ActiveTab = 'entry' | 'sql' | 'images';
 
 export interface ColpRow {
     id: string;
-    action: ActionType;
-    table: TableName;
+    action: ActionType | '';
+    table: TableName | '';
     make: string;
     model: string;
     year: string;

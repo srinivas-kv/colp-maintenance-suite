@@ -26,7 +26,8 @@ interface BulkGridProps {
   setRows: React.Dispatch<React.SetStateAction<ColpRow[]>>;
 }
 
-const ACTION_STYLES: Record<ActionType, string> = {
+const ACTION_STYLES: Record<ActionType | '', string> = {
+  '': 'text-slate-400 bg-transparent',
   INSERT: 'text-emerald-700 bg-emerald-50/70',
   UPDATE: 'text-amber-700 bg-amber-50/70',
   DELETE: 'text-rose-700 bg-rose-50/70',
@@ -144,19 +145,11 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
     setRows((prev) => {
       const next = [...prev];
-      const baseRow = next[startRowIdx] || createEmptyRow();
 
       lines.forEach((line, rOffset) => {
         const targetIdx = startRowIdx + rOffset;
         if (targetIdx >= next.length) {
-          next.push(
-            createEmptyRow({
-              action: baseRow.action,
-              table: baseRow.table,
-              make: baseRow.make,
-              year: baseRow.year,
-            })
-          );
+          next.push(createEmptyRow());
         }
 
         const cells = line.split('\t');
@@ -170,12 +163,16 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
           if (key === 'action') {
             const upper = clean.toUpperCase();
-            if (upper === 'INSERT' || upper === 'UPDATE' || upper === 'DELETE') {
-              updated.action = upper as ActionType;
+            if (upper === '' || upper === 'INSERT' || upper === 'UPDATE' || upper === 'DELETE') {
+              updated.action = upper as ActionType | '';
             }
           } else if (key === 'table') {
-            if (clean === 'fca_ore_color_lookup' || clean === 'fca_ore_drivetype_lookup') {
-              updated.table = clean;
+            if (
+              clean === '' ||
+              clean === 'fca_ore_color_lookup' ||
+              clean === 'fca_ore_drivetype_lookup'
+            ) {
+              updated.table = clean as TableName | '';
             }
           } else if (key !== 'updateSet' && key !== 'id') {
             (updated as Record<string, unknown>)[key] = clean;
@@ -238,7 +235,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
     for (const colorLine of lines) {
       const parts = colorLine.includes('\t') ? colorLine.split('\t') : colorLine.split(',');
-      const [code = '', desc = '', type = 'M', isDef = 'N', imgUrl = '', cdnPath = ''] = parts.map((p) => p.trim());
+      const [code = '', desc = '', type = '', isDef = '', imgUrl = '', cdnPath = ''] = parts.map((p) => p.trim());
 
       for (const base of baseRows) {
         expanded.push({
@@ -280,7 +277,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
           </div>
 
           <button
-            onClick={() => setRows((p) => [...p, createEmptyRow(p[p.length - 1])])}
+            onClick={() => setRows((p) => [...p, createEmptyRow()])}
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
           >
             <Plus className="h-3.5 w-3.5" /> Add Row
@@ -431,9 +428,10 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
                             <select
                               value={row.action}
                               onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { action: e.target.value as ActionType })}
+                              onChange={(e) => updateRow(row.id, { action: e.target.value as ActionType | '' })}
                               className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
                             >
+                              <option value=""></option>
                               <option value="INSERT">INSERT</option>
                               <option value="UPDATE">UPDATE</option>
                               <option value="DELETE">DELETE</option>
@@ -442,9 +440,10 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
                             <select
                               value={row.table}
                               onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { table: e.target.value as TableName })}
+                              onChange={(e) => updateRow(row.id, { table: e.target.value as TableName | '' })}
                               className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
                             >
+                              <option value=""></option>
                               <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
                               <option value="fca_ore_drivetype_lookup">fca_ore_drivetype_lookup</option>
                             </select>
@@ -455,6 +454,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
                               onChange={(e) => updateRow(row.id, { make: e.target.value })}
                               className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
                             >
+                              <option value=""></option>
                               {MAKES.map((m) => (
                                 <option key={m} value={m}>{m}</option>
                               ))}
@@ -502,16 +502,20 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
                           <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
                           <select
                             defaultValue=""
+                            disabled={!row.table}
                             onChange={(e) => {
                               if (e.target.value) updateSetField(row.id, e.target.value, '');
                               e.target.value = '';
                             }}
-                            className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium"
+                            className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium disabled:opacity-50"
                           >
-                            <option value="">+ Add SET Column</option>
-                            {TABLE_COLUMNS[row.table].map((c) => (
-                              <option key={c} value={c}>{c}</option>
-                            ))}
+                            <option value="">
+                              {row.table ? '+ Add SET Column' : 'Select a Table first'}
+                            </option>
+                            {row.table &&
+                              TABLE_COLUMNS[row.table].map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
                           </select>
                           {Object.entries(row.updateSet).map(([col, v]) => (
                             <span

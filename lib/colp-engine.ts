@@ -17,32 +17,36 @@ export const syncRowIdCounter = (rows: ColpRow[]) => {
 
 export const createEmptyRow = (template?: Partial<ColpRow>): ColpRow => ({
     id: getNextRowId(),
-    action: template?.action || 'INSERT',
-    table: template?.table || 'fca_ore_color_lookup',
-    make: template?.make || 'RAM',
-    model: template?.model || '',
-    year: template?.year || '2027',
-    trim_desc: template?.trim_desc || '',
-    drive_type: template?.drive_type || '',
-    cab_style: template?.cab_style || '',
-    cab_style_name: template?.cab_style_name || '',
-    seating_capacity: template?.seating_capacity || '',
-    seating_name: template?.seating_name || '',
-    doors: template?.doors || '',
-    base_price: template?.base_price || '',
-    color_code: template?.color_code || '',
-    color_description: template?.color_description || '',
-    color_type: template?.color_type || 'M',
-    is_default: template?.is_default || 'N',
-    limit: template?.limit || '',
+    action: template?.action ?? '',
+    table: template?.table ?? '',
+    make: template?.make ?? '',
+    model: template?.model ?? '',
+    year: template?.year ?? '',
+    trim_desc: template?.trim_desc ?? '',
+    drive_type: template?.drive_type ?? '',
+    cab_style: template?.cab_style ?? '',
+    cab_style_name: template?.cab_style_name ?? '',
+    seating_capacity: template?.seating_capacity ?? '',
+    seating_name: template?.seating_name ?? '',
+    doors: template?.doors ?? '',
+    base_price: template?.base_price ?? '',
+    color_code: template?.color_code ?? '',
+    color_description: template?.color_description ?? '',
+    color_type: template?.color_type ?? '',
+    is_default: template?.is_default ?? '',
+    limit: template?.limit ?? '',
     updateSet: template?.updateSet ? { ...template.updateSet } : {},
-    t1ImageUrl: template?.t1ImageUrl || '',
-    customCdnPath: template?.customCdnPath || '',
+    t1ImageUrl: template?.t1ImageUrl ?? '',
+    customCdnPath: template?.customCdnPath ?? '',
 });
 
 export const escSql = (val: string) => val.trim().replace(/'/g, "''");
 
 export function generateSqlForRow(row: ColpRow): string {
+    if (!row.action || !row.table) {
+        return `-- SKIPPED: Select both Action and Table`;
+    }
+
     const validCols = TABLE_COLUMNS[row.table];
 
     const buildWhere = () => {
