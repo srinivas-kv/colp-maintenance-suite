@@ -76,6 +76,6 @@ export const GRID_COLS: { key: keyof ColpRow; label: string; width: string }[] =
     { key: 'color_type', label: 'Color Type', width: 'min-w-[105px]' },
     { key: 'is_default', label: 'Is Default', width: 'min-w-[105px]' },
     { key: 'limit', label: 'Limit', width: 'min-w-[80px]' },
-    { key: 't1ImageUrl', label: 'T1ImageUrl', width: 'min-w-[300px]' },
     { key: 'customCdnPath', label: 'CDN Path', width: 'min-w-[360px]' },
+    { key: 't1ImageUrl', label: 'T1 Image URL', width: 'min-w-[300px]' },
 ];

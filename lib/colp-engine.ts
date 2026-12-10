@@ -1,7 +1,19 @@
 import { ColpRow, TABLE_COLUMNS } from '@/types/colp';
 
 let rowIdCounter = 1;
-export const getNextRowId = () => `row-${Date.now()}-${rowIdCounter++}`;
+export const getNextRowId = () => `row-${rowIdCounter++}`;
+
+export const syncRowIdCounter = (rows: ColpRow[]) => {
+    let maxId = rowIdCounter;
+    for (const r of rows) {
+        const match = r.id.match(/(\d+)$/);
+        if (match) {
+            const num = parseInt(match[1], 10);
+            if (num >= maxId) maxId = num + 1;
+        }
+    }
+    rowIdCounter = maxId;
+};
 
 export const createEmptyRow = (template?: Partial<ColpRow>): ColpRow => ({
     id: getNextRowId(),

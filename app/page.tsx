@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ActiveTab, ColpRow } from '@/types/colp';
-import { createEmptyRow } from '@/lib/colp-engine';
+import { createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
 import { Header } from '@/components/Header';
 import { BulkGrid } from '@/components/BulkGrid';
 import { SqlViewer } from '@/components/SqlViewer';
@@ -21,6 +21,7 @@ export default function ColpWorkspace() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          syncRowIdCounter(parsed);
           setRows(parsed);
         }
       }
