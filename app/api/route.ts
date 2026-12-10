@@ -1,20 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 function rewriteT1Url(rawUrl: string): string {
-    const trimmed = rawUrl.trim();
-    const replacement = '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut=';
+    // 1. Unescape JSON-style slashes (\/ -> /) just like PowerShell: $u -replace '\\/','/'
+    const normalized = rawUrl.trim().replace(/\\\//g, '/');
 
-    if (trimmed.includes('&&pov=')) {
-        return trimmed.replace(/&&pov=.*$/, replacement);
-    }
-    if (trimmed.includes('&pov=')) {
-        return trimmed.replace(
-            /&pov=.*$/,
-            '&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
+    // 2. Replace &&pov=... with exact COLP fronthero parameters
+    if (normalized.includes('&&pov=')) {
+        return normalized.replace(
+            /&&pov=.*$/,
+            '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
         );
     }
-    return trimmed;
+
+    return normalized;
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function POST(req: NextRequest) {
     try {
@@ -45,6 +46,10 @@ export async function POST(req: NextRequest) {
                 lastError = `HTTP ${res.status} ${res.statusText}`;
             } catch (err) {
                 lastError = err instanceof Error ? err.message : 'Network error';
+            }
+
+            if (attempt < 3) {
+                await sleep(1500);
             }
         }
 
