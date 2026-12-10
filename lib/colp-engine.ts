@@ -1,7 +1,7 @@
 import { ColpRow, TABLE_COLUMNS } from '@/types/colp';
 
 let rowIdCounter = 1;
-export const getNextRowId = () => `row-${rowIdCounter++}`;
+export const getNextRowId = () => `row-${Date.now()}-${rowIdCounter++}`;
 
 export const createEmptyRow = (template?: Partial<ColpRow>): ColpRow => ({
     id: getNextRowId(),
@@ -25,6 +25,7 @@ export const createEmptyRow = (template?: Partial<ColpRow>): ColpRow => ({
     limit: template?.limit || '',
     updateSet: template?.updateSet ? { ...template.updateSet } : {},
     t1ImageUrl: template?.t1ImageUrl || '',
+    customCdnPath: template?.customCdnPath || '',
 });
 
 export const escSql = (val: string) => val.trim().replace(/'/g, "''");
@@ -96,19 +97,44 @@ export function buildAutoCdnPath(row: ColpRow): string {
     const trim = row.trim_desc.trim().toLowerCase();
     const color = row.color_code.trim().toLowerCase();
     if (!make || !model || !year || !trim || !color) return '';
-    return `https://d3o40wwl2vh905.cloudfront.net//customorderbuild//color_trim//${make}//${model}//${year}//${trim}//${color}.png`;
+    return `https://d3o40wwl2vh905.cloudfront.net/customorderbuild/color_trim/${make}/${model}/${year}/${trim}/${color}.png`;
 }
 
 export function getFolderFromCdn(cdn: string): string {
-    const u = cdn.replace(/\\\//g, '/');
-    const idx = u.indexOf('color_trim/');
+    if (!cdn) return '';
+    const normalized = cdn
+        .trim()
+        .replace(/\\\//g, '/')
+        .replace(/\\/g, '/')
+        .replace(/\/+/g, '/');
+
+    const marker = 'color_trim/';
+    const idx = normalized.toLowerCase().indexOf(marker);
     if (idx < 0) return '';
-    const tail = u.substring(idx + 'color_trim/'.length).replace(/^\/+|\/+$/g, '');
+
+    const tail = normalized.substring(idx + marker.length).replace(/^\/+|\/+$/g, '');
     const parts = tail.split('/').filter(Boolean);
-    if (parts.length > 0 && /\.[A-Za-z0-9]+$/.test(parts[parts.length - 1])) {
+
+    if (parts.length > 0 && /\.png$/i.test(parts[parts.length - 1])) {
         parts.pop();
     }
     return parts.join('/');
+}
+
+export function getFileNameFromCdn(cdn: string, fallbackColorCode: string): string {
+    if (cdn) {
+        const normalized = cdn
+            .trim()
+            .replace(/\\\//g, '/')
+            .replace(/\\/g, '/')
+            .replace(/\/+/g, '/');
+        const lastSegment = normalized.split('/').filter(Boolean).pop() || '';
+        if (/\.png$/i.test(lastSegment)) {
+            return lastSegment;
+        }
+    }
+    const code = fallbackColorCode.trim();
+    return code ? `${code}.png` : 'image.png';
 }
 
 export function downloadFile(content: BlobPart, filename: string, type = 'text/plain') {

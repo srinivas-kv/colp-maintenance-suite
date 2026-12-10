@@ -41,7 +41,6 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
   const [showColorModal, setShowColorModal] = useState(false);
   const [colorPasteText, setColorPasteText] = useState('');
 
-  // Edge-hover auto-scroll refs & state
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -52,7 +51,14 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
       return !['cab_style_name', 'seating_capacity', 'seating_name', 'doors', 'base_price'].includes(c.key);
     }
     if (tableFilter === 'fca_ore_drivetype_lookup') {
-      return !['color_code', 'color_description', 'color_type', 'is_default', 't1ImageUrl'].includes(c.key);
+      return ![
+        'color_code',
+        'color_description',
+        'color_type',
+        'is_default',
+        't1ImageUrl',
+        'customCdnPath',
+      ].includes(c.key);
     }
     return true;
   });
@@ -74,7 +80,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
   const startAutoScroll = useCallback(
     (direction: 'left' | 'right') => {
       stopAutoScroll();
-      const speed = 4; // Smooth, readable glide speed (px per frame)
+      const speed = 5;
 
       const step = () => {
         const el = scrollRef.current;
@@ -232,7 +238,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
     for (const colorLine of lines) {
       const parts = colorLine.includes('\t') ? colorLine.split('\t') : colorLine.split(',');
-      const [code = '', desc = '', type = 'M', isDef = 'N', imgUrl = ''] = parts.map((p) => p.trim());
+      const [code = '', desc = '', type = 'M', isDef = 'N', imgUrl = '', cdnPath = ''] = parts.map((p) => p.trim());
 
       for (const base of baseRows) {
         expanded.push({
@@ -243,6 +249,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
           color_type: type || base.color_type,
           is_default: isDef || base.is_default,
           t1ImageUrl: imgUrl || base.t1ImageUrl,
+          customCdnPath: cdnPath || base.customCdnPath,
           updateSet: { ...base.updateSet },
         });
       }
@@ -349,7 +356,6 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
       {/* Spreadsheet Grid Wrapper with Edge-Hover Auto-Scroll */}
       <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        {/* Left Edge Hover Auto-Scroll Zone */}
         {canScrollLeft && (
           <div
             onMouseEnter={() => startAutoScroll('left')}
@@ -363,7 +369,6 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
           </div>
         )}
 
-        {/* Right Edge Hover Auto-Scroll Zone */}
         {canScrollRight && (
           <div
             onMouseEnter={() => startAutoScroll('right')}
@@ -548,7 +553,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
               <p className="mt-1 text-xs text-slate-500">
                 Paste one color per line from Google Sheets or Excel (Tab or Comma separated):{' '}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
-                  ColorCode [TAB] ColorDescription [TAB] ColorType [TAB] IsDefault [TAB] T1ImageUrl
+                  ColorCode [TAB] ColorDescription [TAB] ColorType [TAB] IsDefault [TAB] T1ImageUrl [TAB] CDNPath
                 </code>
               </p>
             </div>
@@ -556,7 +561,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
               rows={7}
               value={colorPasteText}
               onChange={(e) => setColorPasteText(e.target.value)}
-              placeholder={`PGK\tTank Exterior Paint\tM\tN\thttps://...\nPW7\tBright White Clear-Coat\tL\tY\thttps://...`}
+              placeholder={`PGK\tTank Exterior Paint\tM\tN\thttps://...\thttps://.../color_trim/...\nPW7\tBright White Clear-Coat\tL\tY\thttps://...\thttps://.../color_trim/...`}
               className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs outline-none focus:border-indigo-500"
             />
             <div className="flex justify-end gap-2">

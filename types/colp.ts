@@ -67,7 +67,7 @@ export const GRID_COLS: { key: keyof ColpRow; label: string; width: string }[] =
     { key: 'drive_type', label: 'Drive Type', width: 'min-w-[115px]' },
     { key: 'cab_style', label: 'Cab Style', width: 'min-w-[190px]' },
     { key: 'cab_style_name', label: 'Cab Style Name', width: 'min-w-[160px]' },
-    { key: 'seating_capacity', label: 'Seating Capacity', width: 'min-w-[115px]' },
+    { key: 'seating_capacity', label: 'Seating Capacity', width: 'min-w-[155px]' },
     { key: 'seating_name', label: 'Seating Name', width: 'min-w-[140px]' },
     { key: 'doors', label: 'Doors', width: 'min-w-[85px]' },
     { key: 'base_price', label: 'Base Price', width: 'min-w-[120px]' },
@@ -77,4 +77,5 @@ export const GRID_COLS: { key: keyof ColpRow; label: string; width: string }[] =
     { key: 'is_default', label: 'Is Default', width: 'min-w-[105px]' },
     { key: 'limit', label: 'Limit', width: 'min-w-[80px]' },
     { key: 't1ImageUrl', label: 'T1ImageUrl', width: 'min-w-[300px]' },
+    { key: 'customCdnPath', label: 'CDN Path', width: 'min-w-[360px]' },
 ];
