@@ -1,15 +1,21 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ActiveTab, ColpRow, HistoryBatch } from '@/types/colp';
+import { ActiveTab, ColorCodeRow, ColpRow, HistoryBatch } from '@/types/colp';
 import { buildOrderedSql, createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
 import { Header } from '@/components/Header';
 import { BulkGrid } from '@/components/BulkGrid';
 import { SqlViewer } from '@/components/SqlViewer';
 import { ImageExtractor } from '@/components/ImageExtractor';
+import {
+  ColorCodeDownloader,
+  createEmptyColorCodeRow,
+  formatColorFileName,
+} from '@/components/ColorCodeDownloader';
 import { HistoryViewer } from '@/components/HistoryViewer';
 
 const STORAGE_KEY = 'colp_maintenance_rows_v1';
+const COLOR_CODE_STORAGE_KEY = 'colp_color_code_rows_v1';
 const HISTORY_STORAGE_KEY = 'colp_maintenance_history_v1';
 const IMAGE_TOGGLE_KEY = 'colp_image_extraction_enabled_v1';
 const MAX_HISTORY_BATCHES = 30;
@@ -45,11 +51,14 @@ function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
 export default function ColpWorkspace() {
   const [tab, setTab] = useState<ActiveTab>('entry');
   const [rows, setRows] = useState<ColpRow[]>(() => [createEmptyRow()]);
+  const [colorCodeRows, setColorCodeRows] = useState<ColorCodeRow[]>(() => [
+    createEmptyColorCodeRow(),
+  ]);
   const [history, setHistory] = useState<HistoryBatch[]>([]);
   const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
-  // Restore active rows, history, and image toggle on mount
+  // Restore saved state on mount
   useEffect(() => {
     try {
       const savedRows = localStorage.getItem(STORAGE_KEY);
@@ -58,6 +67,14 @@ export default function ColpWorkspace() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           syncRowIdCounter(parsed);
           setRows(parsed);
+        }
+      }
+
+      const savedColorCodes = localStorage.getItem(COLOR_CODE_STORAGE_KEY);
+      if (savedColorCodes) {
+        const parsedCC = JSON.parse(savedColorCodes);
+        if (Array.isArray(parsedCC) && parsedCC.length > 0) {
+          setColorCodeRows(parsedCC);
         }
       }
 
@@ -80,7 +97,7 @@ export default function ColpWorkspace() {
     }
   }, []);
 
-  // Auto-save active rows
+  // Auto-save active grid rows
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -90,7 +107,17 @@ export default function ColpWorkspace() {
     }
   }, [rows, hydrated]);
 
-  // Auto-save history batches (up to 30)
+  // Auto-save color code rows
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(COLOR_CODE_STORAGE_KEY, JSON.stringify(colorCodeRows));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [colorCodeRows, hydrated]);
+
+  // Auto-save history batches
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -181,6 +208,9 @@ export default function ColpWorkspace() {
   };
 
   const imageCount = countValidImageRows(rows, enableImageExtraction);
+  const colorCodeCount = colorCodeRows.filter(
+    (r) => formatColorFileName(r.colorName) !== '' && r.imageUrl.trim() !== ''
+  ).length;
 
   return (
     <div className="min-h-screen bg-slate-50/70 text-slate-900">
@@ -189,6 +219,7 @@ export default function ColpWorkspace() {
         setTab={setTab}
         rowCount={rows.length}
         imageCount={imageCount}
+        colorCodeCount={colorCodeCount}
         historyCount={history.length}
         onResetAll={handleResetAll}
       />
@@ -209,6 +240,9 @@ export default function ColpWorkspace() {
             enableImageExtraction={enableImageExtraction}
             setEnableImageExtraction={setEnableImageExtraction}
           />
+        )}
+        {tab === 'color_codes' && (
+          <ColorCodeDownloader rows={colorCodeRows} setRows={setColorCodeRows} />
         )}
         {tab === 'history' && (
           <HistoryViewer

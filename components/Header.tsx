@@ -7,6 +7,7 @@ import {
   HelpCircle,
   History,
   ImageDown,
+  Palette,
   RotateCcw,
   Table2,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ interface HeaderProps {
   setTab: (tab: ActiveTab) => void;
   rowCount: number;
   imageCount: number;
+  colorCodeCount?: number;
   historyCount: number;
   onResetAll: () => void;
 }
@@ -27,91 +29,146 @@ export function Header({
   setTab,
   rowCount,
   imageCount,
+  colorCodeCount = 0,
   historyCount,
   onResetAll,
 }: HeaderProps) {
   const [showHelp, setShowHelp] = useState(false);
 
-  const tabs: { id: ActiveTab; label: string; badge?: number; icon: React.ReactNode }[] = [
-    { id: 'entry', label: 'Bulk Grid', badge: rowCount, icon: <Table2 className="h-4 w-4" /> },
-    { id: 'sql', label: 'Generated SQL', icon: <FileCode2 className="h-4 w-4" /> },
-    {
-      id: 'images',
-      label: 'Image Extractor',
-      badge: imageCount,
-      icon: <ImageDown className="h-4 w-4" />,
-    },
-    {
-      id: 'history',
-      label: 'History',
-      badge: historyCount,
-      icon: <History className="h-4 w-4" />,
-    },
-  ];
-
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-5 py-3">
+          {/* Brand */}
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
               <Database className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-900">
+              <h1 className="text-sm font-bold tracking-tight text-slate-900">
                 COLP Maintenance Suite
               </h1>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] text-slate-500">
                 Bulk SQL Generator &amp; Automated Image Extractor
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <nav className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
-              {tabs.map((t) => {
-                const active = tab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => setTab(t.id)}
-                    className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all ${
-                      active
-                        ? 'bg-white text-blue-600 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {t.icon}
-                    <span>{t.label}</span>
-                    {t.badge !== undefined && (
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                          active ? 'bg-blue-50 text-blue-600' : 'bg-slate-200 text-slate-600'
-                        }`}
-                      >
-                        {t.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
+          {/* Navigation Tabs */}
+          <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+            <button
+              onClick={() => setTab('entry')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'entry'
+                  ? 'bg-blue-50 text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              <span>Bulk Grid</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  tab === 'entry'
+                    ? 'bg-blue-100 text-blue-700'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {rowCount}
+              </span>
+            </button>
 
             <button
-              onClick={onResetAll}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
-              title="Archive current batch to History and clear the grid"
+              onClick={() => setTab('sql')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'sql'
+                  ? 'bg-blue-50 text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
             >
-              <RotateCcw className="h-4 w-4" />
-              <span>Reset All</span>
+              <FileCode2 className="h-3.5 w-3.5" />
+              <span>Generated SQL</span>
+            </button>
+
+            <button
+              onClick={() => setTab('images')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'images'
+                  ? 'bg-blue-50 text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <ImageDown className="h-3.5 w-3.5" />
+              <span>Image Extractor</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  tab === 'images'
+                    ? 'bg-blue-100 text-blue-700'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {imageCount}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setTab('color_codes')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'color_codes'
+                  ? 'bg-blue-50 text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <Palette className="h-3.5 w-3.5" />
+              <span>Color Codes</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  tab === 'color_codes'
+                    ? 'bg-blue-100 text-blue-700'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {colorCodeCount}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setTab('history')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'history'
+                  ? 'bg-blue-50 text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>History</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  tab === 'history'
+                    ? 'bg-blue-100 text-blue-700'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {historyCount}
+              </span>
+            </button>
+          </nav>
+
+          {/* Right Actions */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onResetAll}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset All
             </button>
 
             <button
               onClick={() => setShowHelp(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
-              <HelpCircle className="h-4 w-4 text-blue-600" />
-              <span>Help</span>
+              <HelpCircle className="h-3.5 w-3.5" />
+              Help
             </button>
           </div>
         </div>

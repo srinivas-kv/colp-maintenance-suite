@@ -9,7 +9,6 @@ export const preferredRegion = 'bom1';
 const PS_USER_AGENT =
     'Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.4522';
 
-// Reuse TCP + TLS 1.2 sockets across parallel downloads for 5x-10x faster throughput
 const keepAliveHttpAgent = new http.Agent({
     keepAlive: true,
     maxSockets: 16,
@@ -67,7 +66,6 @@ function rewriteT1Url(rawUrl: string): string {
     return normalized;
 }
 
-// Mirrors Windows PowerShell Invoke-WebRequest: HTTP/1.1 + TLS 1.2 + Keep-Alive pooling
 function fetchViaHttp1(
     targetUrlStr: string,
     proxyUrlStr?: string,
@@ -292,16 +290,11 @@ export async function POST(req: NextRequest) {
         const body = await req.json();
         const inputUrl = typeof body?.url === 'string' ? body.url : '';
         const inputRawUrl = typeof body?.rawUrl === 'string' ? body.rawUrl : '';
+        const preserveUrl = body?.preserveUrl === true;
 
         if (!inputUrl && !inputRawUrl) {
             return NextResponse.json({ error: 'Missing image URL', code: 'ERROR' }, { status: 400 });
         }
-
-        const rewrittenUrl = rewriteT1Url(inputUrl || inputRawUrl);
-        const cleanedRawUrl = inputRawUrl ? cleanRawUrl(inputRawUrl) : '';
-        const singleAmpUrl = rewrittenUrl.includes('&&pov=')
-            ? rewrittenUrl.replace('&&pov=', '&pov=')
-            : '';
 
         const scraperApiKey = process.env.SCRAPER_API_KEY?.trim() || '';
         const upstreamProxyUrl = process.env.UPSTREAM_PROXY_URL?.trim() || '';
@@ -327,7 +320,45 @@ export async function POST(req: NextRequest) {
             return null;
         };
 
-        // 1. Rotating Residential IP via ScraperAPI (if configured)
+        // Exact URL mode (used by Color Codes section — zero URL formatting/rewriting)
+        if (preserveUrl) {
+            const exactUrl = inputUrl.trim();
+
+            if (scraperApiKey) {
+                const scraperTarget = `https://api.scraperapi.com/?api_key=${encodeURIComponent(
+                    scraperApiKey
+                )}&url=${encodeURIComponent(exactUrl)}`;
+                const hit = await tryStep('scraperapi', () => fetchViaExternalRelay(scraperTarget));
+                if (hit) return hit;
+            }
+
+            if (upstreamProxyUrl) {
+                const hit = await tryStep('upstream-proxy', () =>
+                    fetchViaHttp1(exactUrl, upstreamProxyUrl)
+                );
+                if (hit) return hit;
+            }
+
+            const exactHit = await tryStep('ps-http1', () => fetchViaHttp1(exactUrl));
+            if (exactHit) return exactHit;
+
+            const isBlocked = lastStatus === 403 || lastStatus === 429;
+            return NextResponse.json(
+                {
+                    error: `${lastError} [${traces.join(', ')}]`,
+                    code: lastStatus === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
+                },
+                { status: lastStatus || 502 }
+            );
+        }
+
+        // Standard Vehicle Image mode (with T1 fronthero rewrite)
+        const rewrittenUrl = rewriteT1Url(inputUrl || inputRawUrl);
+        const cleanedRawUrl = inputRawUrl ? cleanRawUrl(inputRawUrl) : '';
+        const singleAmpUrl = rewrittenUrl.includes('&&pov=')
+            ? rewrittenUrl.replace('&&pov=', '&pov=')
+            : '';
+
         if (scraperApiKey) {
             const scraperTarget = `https://api.scraperapi.com/?api_key=${encodeURIComponent(
                 scraperApiKey
@@ -336,7 +367,6 @@ export async function POST(req: NextRequest) {
             if (hit) return hit;
         }
 
-        // 2. Custom Upstream HTTP Proxy (if configured)
         if (upstreamProxyUrl) {
             const hit = await tryStep('upstream-proxy', () =>
                 fetchViaHttp1(rewrittenUrl, upstreamProxyUrl)
@@ -344,17 +374,14 @@ export async function POST(req: NextRequest) {
             if (hit) return hit;
         }
 
-        // 3. Direct PowerShell-exact HTTP/1.1 + TLS 1.2 (pooled Keep-Alive)
         const psHit = await tryStep('ps-http1', () => fetchViaHttp1(rewrittenUrl));
         if (psHit) return psHit;
 
-        // 4. Single-ampersand &pov= variant
         if (singleAmpUrl) {
             const singleAmpHit = await tryStep('ps-single-amp', () => fetchViaHttp1(singleAmpUrl));
             if (singleAmpHit) return singleAmpHit;
         }
 
-        // 5. Raw un-rewritten T1 URL fallback
         if (cleanedRawUrl && cleanedRawUrl !== rewrittenUrl) {
             const rawHit = await tryStep('ps-raw', () => fetchViaHttp1(cleanedRawUrl));
             if (rawHit) return rawHit;

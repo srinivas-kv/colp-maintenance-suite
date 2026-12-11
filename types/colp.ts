@@ -1,6 +1,12 @@
 export type TableName = 'fca_ore_color_lookup' | 'fca_ore_drivetype_lookup';
 export type ActionType = 'INSERT' | 'UPDATE' | 'DELETE';
-export type ActiveTab = 'entry' | 'sql' | 'images' | 'history';
+export type ActiveTab = 'entry' | 'sql' | 'images' | 'color_codes' | 'history';
+
+export interface ColorCodeRow {
+    id: string;
+    colorName: string;
+    imageUrl: string;
+}
 
 export interface ColpRow {
     id: string;
