@@ -158,6 +158,22 @@ export function getFileNameFromCdn(cdn: string, colorCode: string): string {
     return 'image.png';
 }
 
+export function rewriteT1Url(rawUrl: string): string {
+    const normalized = rawUrl
+        .trim()
+        .replace(/\\\//g, '/')
+        .replace(/\\u0026/gi, '&');
+
+    if (normalized.includes('&&pov=')) {
+        return normalized.replace(
+            /&&pov=.*$/,
+            '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
+        );
+    }
+
+    return normalized;
+}
+
 export function downloadFile(content: BlobPart, filename: string, type = 'text/plain') {
     const blob = new Blob([content], { type });
     const a = document.createElement('a');

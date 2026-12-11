@@ -1,24 +1,34 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   ImageDown,
   Loader2,
+  Square,
   XCircle,
 } from 'lucide-react';
 import { ColpRow } from '@/types/colp';
-import { downloadFile, getFileNameFromCdn, getFolderFromCdn } from '@/lib/colp-engine';
+import {
+  downloadFile,
+  getFileNameFromCdn,
+  getFolderFromCdn,
+  rewriteT1Url,
+} from '@/lib/colp-engine';
 
 interface ImageExtractorProps {
   rows: ColpRow[];
   enableImageExtraction: boolean;
   setEnableImageExtraction: React.Dispatch<React.SetStateAction<boolean>>;
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function ImageExtractor({
   rows,
@@ -27,17 +37,22 @@ export function ImageExtractor({
 }: ImageExtractorProps) {
   const [imgStatus, setImgStatus] = useState<Record<string, string>>({});
   const [isZipping, setIsZipping] = useState(false);
+  const [delayMs, setDelayMs] = useState<number>(2500);
+  const [blockWarning, setBlockWarning] = useState<string | null>(null);
+  const stopRequestedRef = useRef(false);
 
   // Strictly include ONLY rows where BOTH CDN Path and T1 Image URL are filled
   const imageRows = enableImageExtraction
     ? rows.filter((r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '')
     : [];
 
-  const fetchProcessedImage = async (t1Url: string): Promise<Blob> => {
+  const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
+
+  const fetchViaProxy = async (rewrittenUrl: string): Promise<Blob> => {
     const res = await fetch('/api/proxy-image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: t1Url }),
+      body: JSON.stringify({ url: rewrittenUrl }),
     });
 
     if (!res.ok) {
@@ -55,53 +70,115 @@ export function ImageExtractor({
       return;
     }
 
+    setBlockWarning(null);
     const fileName = getFileNameFromCdn(cdn, row.color_code);
+    const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const blob = await fetchProcessedImage(row.t1ImageUrl);
+      const blob = await fetchViaProxy(rewrittenUrl);
       downloadFile(blob, fileName, 'image/png');
       setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Unknown error';
       setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${reason}` }));
+      if (reason.includes('403') || reason.includes('429') || reason.includes('Blocked')) {
+        setBlockWarning(
+          'The remote site blocked this IP. Wait a few minutes or switch network/IP before retrying.'
+        );
+      }
     }
   };
 
   const handleDownloadImagesZip = async () => {
     setIsZipping(true);
+    setBlockWarning(null);
+    stopRequestedRef.current = false;
+
     const zip = new JSZip();
-    const failed: string[] = ['SerialNumber,Folder,ImageName,Reason'];
+    const urlCache = new Map<string, Blob>();
+    const failed: string[] = ['SerialNumber,Folder,ImageName,Reason,RewrittenUrl'];
     let serial = 0;
+    let consecutiveFailures = 0;
+    let fetchedNetworkCount = 0;
 
     for (const row of imageRows) {
+      if (stopRequestedRef.current) {
+        setImgStatus((s) => ({ ...s, [row.id]: 'Stopped' }));
+        continue;
+      }
+
       const cdn = row.customCdnPath?.trim() || '';
       if (!cdn || !row.t1ImageUrl.trim()) continue;
 
       serial++;
       const folder = getFolderFromCdn(cdn);
       const fileName = getFileNameFromCdn(cdn, row.color_code);
+      const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
+      const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
+
+      // Reuse already-downloaded image if multiple trims share the same URL
+      const cachedBlob = urlCache.get(rewrittenUrl);
+      if (cachedBlob) {
+        zip.file(zipPath, cachedBlob);
+        setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded (Cached)' }));
+        continue;
+      }
+
+      // Pace network requests so the remote site does not block the IP
+      if (fetchedNetworkCount > 0 && delayMs > 0) {
+        setImgStatus((s) => ({ ...s, [row.id]: `Waiting ${(delayMs / 1000).toFixed(1)}s...` }));
+        await sleep(delayMs);
+        if (stopRequestedRef.current) {
+          setImgStatus((s) => ({ ...s, [row.id]: 'Stopped' }));
+          continue;
+        }
+      }
 
       setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
+      fetchedNetworkCount++;
+
       try {
-        const blob = await fetchProcessedImage(row.t1ImageUrl);
-        const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
+        const blob = await fetchViaProxy(rewrittenUrl);
+        urlCache.set(rewrittenUrl, blob);
         zip.file(zipPath, blob);
         setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
+        consecutiveFailures = 0;
       } catch (err) {
         const reason = err instanceof Error ? err.message : 'Unknown error';
         setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${reason}` }));
-        failed.push(`${serial},"${folder}",${fileName},"${reason}"`);
+        failed.push(`${serial},"${folder}",${fileName},"${reason}","${rewrittenUrl}"`);
+        consecutiveFailures++;
+
+        // Immediately halt if IP block is detected or 2 consecutive requests fail
+        if (
+          reason.includes('403') ||
+          reason.includes('429') ||
+          reason.includes('Blocked') ||
+          consecutiveFailures >= 2
+        ) {
+          stopRequestedRef.current = true;
+          setBlockWarning(
+            `Stopped automatically after "${reason}" to protect your IP from being locked out of the site.`
+          );
+        }
       }
     }
 
-    const zipBlob = await zip.generateAsync({ type: 'blob' });
-    downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
+    if (urlCache.size > 0) {
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
+    }
 
     if (failed.length > 1) {
       downloadFile(failed.join('\n'), 'FailedDownloads.csv', 'text/csv');
     }
+
     setIsZipping(false);
+  };
+
+  const handleStopZip = () => {
+    stopRequestedRef.current = true;
   };
 
   const handleExportPowerShellCsv = () => {
@@ -142,16 +219,33 @@ export function ImageExtractor({
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
         <div>
-          <h2 className="text-sm font-bold text-slate-900">Image Extractor Queue</h2>
+          <h2 className="text-sm font-bold text-slate-900">
+            Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
+          </h2>
           <p className="text-xs text-slate-500">
-            Only rows with both <strong>CDN Path</strong> and <strong>T1 Image URL</strong> filled
-            are queued. Empty rows are skipped.
+            Duplicate URLs are fetched once and reused across folders to minimize requests per IP.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+            <Clock className="h-3.5 w-3.5 text-slate-500" />
+            <span className="font-medium text-slate-600">Delay:</span>
+            <select
+              disabled={isZipping}
+              value={delayMs}
+              onChange={(e) => setDelayMs(Number(e.target.value))}
+              className="bg-transparent font-semibold text-slate-800 outline-none"
+            >
+              <option value={1500}>1.5s</option>
+              <option value={2500}>2.5s (Safe)</option>
+              <option value={4000}>4.0s</option>
+              <option value={6000}>6.0s</option>
+            </select>
+          </div>
+
           <button
-            disabled={imageRows.length === 0}
+            disabled={imageRows.length === 0 || isZipping}
             onClick={handleExportPowerShellCsv}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
             title="Download Enter COLP Image Details.csv for your local PowerShell script"
@@ -160,20 +254,33 @@ export function ImageExtractor({
             Export CSV for PowerShell
           </button>
 
-          <button
-            disabled={isZipping || imageRows.length === 0}
-            onClick={handleDownloadImagesZip}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-          >
-            {isZipping ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
+          {isZipping ? (
+            <button
+              onClick={handleStopZip}
+              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              Stop Download
+            </button>
+          ) : (
+            <button
+              disabled={imageRows.length === 0}
+              onClick={handleDownloadImagesZip}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+            >
               <Download className="h-4 w-4" />
-            )}
-            {isZipping ? 'Downloading & Zipping...' : 'Download color_trim.zip'}
-          </button>
+              Download color_trim.zip
+            </button>
+          )}
         </div>
       </div>
+
+      {blockWarning && (
+        <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs font-medium text-amber-900">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+          <span>{blockWarning}</span>
+        </div>
+      )}
 
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
@@ -181,7 +288,7 @@ export function ImageExtractor({
             <tr>
               <th className="px-4 py-3">Folder Path (after color_trim/)</th>
               <th className="px-4 py-3">File Name</th>
-              <th className="px-4 py-3">T1 Image URL</th>
+              <th className="px-4 py-3">Rewritten Image URL</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3 text-right">Action</th>
             </tr>
@@ -200,27 +307,41 @@ export function ImageExtractor({
                 const cdn = r.customCdnPath?.trim() || '';
                 const folder = getFolderFromCdn(cdn);
                 const fileName = getFileNameFromCdn(cdn, r.color_code);
+                const rewrittenUrl = rewriteT1Url(r.t1ImageUrl);
                 const status = imgStatus[r.id] || 'Ready';
                 return (
                   <tr key={r.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 font-mono text-slate-700">{folder || '—'}</td>
                     <td className="px-4 py-3 font-mono font-semibold text-slate-900">{fileName}</td>
-                    <td className="max-w-xs truncate px-4 py-3 text-slate-500">{r.t1ImageUrl}</td>
+                    <td className="max-w-xs px-4 py-3 text-slate-500">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate">{rewrittenUrl}</span>
+                        <a
+                          href={rewrittenUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open rewritten image URL in new tab to verify"
+                          className="shrink-0 text-blue-600 hover:text-blue-800"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    </td>
                     <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
-                          status === 'Downloaded'
+                          status.startsWith('Downloaded')
                             ? 'bg-emerald-50 text-emerald-700'
                             : status.startsWith('FAILED')
                             ? 'bg-rose-50 text-rose-700'
-                            : status === 'Downloading...'
+                            : status === 'Downloading...' || status.startsWith('Waiting')
                             ? 'bg-blue-50 text-blue-700'
                             : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {status === 'Downloaded' && <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {status.startsWith('Downloaded') && <CheckCircle2 className="h-3.5 w-3.5" />}
                         {status.startsWith('FAILED') && <XCircle className="h-3.5 w-3.5" />}
-                        {status === 'Downloading...' && (
+                        {(status === 'Downloading...' || status.startsWith('Waiting')) && (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         )}
                         {status === 'Ready' && <Clock className="h-3.5 w-3.5" />}
