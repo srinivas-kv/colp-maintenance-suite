@@ -10,9 +10,7 @@ import {
   Pin,
   PinOff,
   Plus,
-  Sparkles,
   Trash2,
-  Wand2,
 } from 'lucide-react';
 import {
   ActionType,
@@ -56,11 +54,6 @@ export function BulkGrid({
 }: BulkGridProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [tableFilter, setTableFilter] = useState<'ALL' | TableName>('ALL');
-  const [bulkCol, setBulkCol] = useState<string>('color_code');
-  const [bulkVal, setBulkVal] = useState<string>('');
-  const [bulkMode, setBulkMode] = useState<'CELL' | 'UPDATE_SET'>('CELL');
-  const [showColorModal, setShowColorModal] = useState(false);
-  const [colorPasteText, setColorPasteText] = useState('');
 
   // Sticky / Pinned columns state
   const [pinnedCols, setPinnedCols] = useState<string[]>([]);
@@ -263,7 +256,6 @@ export function BulkGrid({
   // Global Ctrl+C for copying 1 or multiple selected cells
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showColorModal) return;
       if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
       if (!selRange) return;
 
@@ -305,12 +297,12 @@ export function BulkGrid({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showColorModal, selRange, selectedCellCount, rows, visibleCols]);
+  }, [selRange, selectedCellCount, rows, visibleCols]);
 
-  // Global Ctrl+V for pasting across 1 or multiple selected cells (works on inputs, selects, and dragged ranges)
+  // Global Ctrl+V for pasting across 1 or multiple selected cells
   useEffect(() => {
     const handleGlobalPaste = (e: ClipboardEvent) => {
-      if (showColorModal || !selRange) return;
+      if (!selRange) return;
 
       const active = document.activeElement as HTMLElement | null;
       const isOutsideTable =
@@ -319,10 +311,7 @@ export function BulkGrid({
         tableRef.current &&
         !tableRef.current.contains(active);
 
-      // Don't hijack paste inside Bulk Fill or external inputs
       if (isOutsideTable) return;
-
-      // Also don't hijack paste inside an UPDATE SET row input
       if (active && active.closest('tr[data-update-set-row="true"]')) return;
 
       const raw = e.clipboardData?.getData('text/plain') ?? '';
@@ -333,7 +322,6 @@ export function BulkGrid({
       const isSpecialSingleCell =
         targetCol && (SELECT_COLS.has(targetCol.key) || targetCol.key === 'base_price');
 
-      // Intercept if: multi-cell selection, multi-cell clipboard data, dropdown/base_price cell, or non-input focus
       if (
         selectedCellCount > 1 ||
         isMultiLineOrTab ||
@@ -347,7 +335,7 @@ export function BulkGrid({
 
     window.addEventListener('paste', handleGlobalPaste);
     return () => window.removeEventListener('paste', handleGlobalPaste);
-  }, [showColorModal, selRange, selectedCellCount, visibleCols, applyPasteData]);
+  }, [selRange, selectedCellCount, visibleCols, applyPasteData]);
 
   const updateScrollBounds = useCallback(() => {
     const el = scrollRef.current;
@@ -443,21 +431,6 @@ export function BulkGrid({
     setSelectedIds(selectedIds.size === rows.length ? new Set() : new Set(rows.map((r) => r.id)));
   };
 
-  const handleBulkApply = () => {
-    const targetAll = selectedIds.size === 0;
-    const finalVal = bulkCol === 'base_price' ? formatBasePrice(bulkVal) : bulkVal;
-
-    setRows((prev) =>
-      prev.map((r) => {
-        if (!targetAll && !selectedIds.has(r.id)) return r;
-        if (bulkMode === 'UPDATE_SET') {
-          return { ...r, action: 'UPDATE', updateSet: { ...r.updateSet, [bulkCol]: finalVal } };
-        }
-        return { ...r, [bulkCol]: finalVal };
-      })
-    );
-  };
-
   const handleDuplicateSelected = () => {
     const targets = selectedIds.size > 0 ? rows.filter((r) => selectedIds.has(r.id)) : rows;
     const clones = targets.map((r) => ({
@@ -468,168 +441,82 @@ export function BulkGrid({
     setRows((prev) => [...prev, ...clones]);
   };
 
-  const handleMultiplyColors = () => {
-    const lines = colorPasteText
-      .replace(/\r\n/g, '\n')
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    if (lines.length === 0) return;
-
-    const baseRows = selectedIds.size > 0 ? rows.filter((r) => selectedIds.has(r.id)) : rows;
-    const expanded: ColpRow[] = [];
-
-    for (const colorLine of lines) {
-      const parts = colorLine.includes('\t') ? colorLine.split('\t') : colorLine.split(',');
-      const [code = '', desc = '', type = '', isDef = '', imgUrl = '', cdnPath = ''] = parts.map(
-        (p) => p.trim()
-      );
-
-      for (const base of baseRows) {
-        expanded.push({
-          ...base,
-          id: getNextRowId(),
-          color_code: code || base.color_code,
-          color_description: desc || base.color_description,
-          color_type: type || base.color_type,
-          is_default: isDef || base.is_default,
-          t1ImageUrl: imgUrl || base.t1ImageUrl,
-          customCdnPath: cdnPath || base.customCdnPath,
-          updateSet: { ...base.updateSet },
-        });
-      }
-    }
-
-    setRows(expanded);
-    setSelectedIds(new Set());
-    setColorPasteText('');
-    setShowColorModal(false);
-  };
-
   return (
     <section className="space-y-4">
-      {/* Sticky Action, Image Toggle & Bulk Fill Toolbar */}
-      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
-            <Layers className="h-3.5 w-3.5 text-slate-500" />
-            <select
-              value={tableFilter}
-              onChange={(e) => setTableFilter(e.target.value as 'ALL' | TableName)}
-              className="bg-transparent font-medium text-slate-700 outline-none"
-            >
-              <option value="ALL">All Columns (Sheet Order)</option>
-              <option value="fca_ore_color_lookup">Color Table Only</option>
-              <option value="fca_ore_drivetype_lookup">DriveType Table Only</option>
-            </select>
-          </div>
-
-          <button
-            onClick={() => setRows((p) => [...p, createEmptyRow()])}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+      {/* Sticky Single-Row Action Toolbar */}
+      <div className="sticky top-[68px] z-20 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md">
+        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+          <Layers className="h-3.5 w-3.5 text-slate-500" />
+          <select
+            value={tableFilter}
+            onChange={(e) => setTableFilter(e.target.value as 'ALL' | TableName)}
+            className="bg-transparent font-medium text-slate-700 outline-none"
           >
-            <Plus className="h-3.5 w-3.5" /> Add Row
-          </button>
-
-          <button
-            onClick={handleDuplicateSelected}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
-          </button>
-
-          <button
-            onClick={() => setShowColorModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700"
-          >
-            <Sparkles className="h-3.5 w-3.5" /> Multiply Colors
-          </button>
-
-          <button
-            onClick={() => {
-              if (selectedIds.size > 0) {
-                setRows((p) => p.filter((r) => !selectedIds.has(r.id)));
-                setSelectedIds(new Set());
-              } else {
-                setRows([createEmptyRow()]);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
-          </button>
-
-          {/* Image Extraction Required Toggle */}
-          <label
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-              enableImageExtraction
-                ? 'border-blue-300 bg-blue-50 text-blue-700'
-                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-            }`}
-            title="Enable CDN Path and T1 Image URL columns for image extraction"
-          >
-            <input
-              type="checkbox"
-              checked={enableImageExtraction}
-              onChange={(e) => setEnableImageExtraction(e.target.checked)}
-              className="rounded border-slate-300 text-blue-600"
-            />
-            <ImageDown className="h-3.5 w-3.5" />
-            <span>Image Extraction Required</span>
-          </label>
-
-          {pinnedCols.length > 0 && (
-            <button
-              onClick={() => setPinnedCols([])}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100"
-              title="Unpin all sticky columns"
-            >
-              <PinOff className="h-3.5 w-3.5" />
-              Unpin ({pinnedCols.length})
-            </button>
-          )}
+            <option value="ALL">All Columns (Sheet Order)</option>
+            <option value="fca_ore_color_lookup">Color Table Only</option>
+            <option value="fca_ore_drivetype_lookup">DriveType Table Only</option>
+          </select>
         </div>
 
-        {/* Bulk Fill Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-xs">
-          <span className="inline-flex items-center gap-1 px-2 font-semibold text-slate-600">
-            <Wand2 className="h-3.5 w-3.5 text-emerald-600" /> Bulk Fill
-          </span>
-          <select
-            value={bulkMode}
-            onChange={(e) => setBulkMode(e.target.value as 'CELL' | 'UPDATE_SET')}
-            className="rounded-md border border-slate-200 bg-white px-2 py-1 font-medium outline-none"
-          >
-            <option value="CELL">Column Value</option>
-            <option value="UPDATE_SET">UPDATE SET</option>
-          </select>
-          <select
-            value={bulkCol}
-            onChange={(e) => setBulkCol(e.target.value)}
-            className="rounded-md border border-slate-200 bg-white px-2 py-1 font-medium outline-none"
-          >
-            {visibleCols.map((c) => (
-              <option key={c.key} value={c.key}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+        <button
+          onClick={() => setRows((p) => [...p, createEmptyRow()])}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+        >
+          <Plus className="h-3.5 w-3.5" /> Add Row
+        </button>
+
+        <button
+          onClick={handleDuplicateSelected}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
+        </button>
+
+        <button
+          onClick={() => {
+            if (selectedIds.size > 0) {
+              setRows((p) => p.filter((r) => !selectedIds.has(r.id)));
+              setSelectedIds(new Set());
+            } else {
+              setRows([createEmptyRow()]);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
+        </button>
+
+        {/* Image Extraction Required Toggle */}
+        <label
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+            enableImageExtraction
+              ? 'border-blue-300 bg-blue-50 text-blue-700'
+              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+          }`}
+          title="Enable CDN Path and T1 Image URL columns for image extraction"
+        >
           <input
-            value={bulkVal}
-            onChange={(e) => setBulkVal(e.target.value)}
-            placeholder="New value..."
-            className="w-32 rounded-md border border-slate-200 bg-white px-2.5 py-1 outline-none focus:border-blue-500"
+            type="checkbox"
+            checked={enableImageExtraction}
+            onChange={(e) => setEnableImageExtraction(e.target.checked)}
+            className="rounded border-slate-300 text-blue-600"
           />
+          <ImageDown className="h-3.5 w-3.5" />
+          <span>Image Extraction Required</span>
+        </label>
+
+        {pinnedCols.length > 0 && (
           <button
-            onClick={handleBulkApply}
-            className="rounded-md bg-emerald-600 px-3 py-1 font-semibold text-white transition hover:bg-emerald-700"
+            onClick={() => setPinnedCols([])}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100"
+            title="Unpin all sticky columns"
           >
-            Apply {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
+            <PinOff className="h-3.5 w-3.5" />
+            Unpin ({pinnedCols.length})
           </button>
-        </div>
+        )}
       </div>
 
       {/* Spreadsheet Grid Wrapper with Edge-Hover Auto-Scroll */}
@@ -920,47 +807,6 @@ export function BulkGrid({
           </table>
         </div>
       </div>
-
-      {/* Color Multiplier Modal */}
-      {showColorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Multiply Selected Vehicles with Colors
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Paste one color per line from Google Sheets or Excel (Tab or Comma separated):{' '}
-                <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
-                  ColorCode [TAB] ColorDescription [TAB] ColorType [TAB] IsDefault [TAB] T1ImageUrl
-                  [TAB] CDNPath
-                </code>
-              </p>
-            </div>
-            <textarea
-              rows={7}
-              value={colorPasteText}
-              onChange={(e) => setColorPasteText(e.target.value)}
-              placeholder={`PGK\tTank Exterior Paint\tM\tN\thttps://...\thttps://.../color_trim/...\nPW7\tBright White Clear-Coat\tL\tY\thttps://...\thttps://.../color_trim/...`}
-              className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs outline-none focus:border-indigo-500"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setShowColorModal(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleMultiplyColors}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                Generate Combinations
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
