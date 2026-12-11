@@ -504,8 +504,8 @@ export function BulkGrid({
 
   return (
     <section className="space-y-3">
-      {/* Grid Action Toolbar */}
-      <div className="sticky top-[62px] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 shadow-md shadow-slate-300/40 backdrop-blur-md">
+    {/* Grid Action Toolbar */}
+    <div className="sticky top-[64px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3.5 py-2.5 shadow-lg shadow-slate-300/50">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
             <Layers className="h-3.5 w-3.5 text-indigo-600" />
@@ -615,8 +615,8 @@ export function BulkGrid({
         </div>
       </div>
 
-      {/* Main Grid Card */}
-      <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
+    {/* Main Grid Card */}
+   <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
         {/* Horizontal Scroll Progress Rail */}
         <div className="h-1 w-full bg-slate-200">
           <div

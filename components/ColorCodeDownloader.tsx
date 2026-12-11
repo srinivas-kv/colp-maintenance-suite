@@ -312,8 +312,8 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
 
   return (
     <section className="space-y-4">
-      {/* Sticky Toolbar */}
-      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/90 bg-white/95 p-4 shadow-md shadow-slate-200/60 backdrop-blur-md">
+    {/* Sticky Toolbar */}
+    <div className="sticky top-[64px] z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300 bg-white p-4 shadow-lg shadow-slate-300/50">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-sm shadow-indigo-500/25">
             <Palette className="h-5 w-5" />
@@ -394,7 +394,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
       </div>
 
       {/* Table */}
-      <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
+      <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
         {notice && (
           <div className="flex items-center gap-2.5 border-b border-amber-300 bg-amber-50 px-5 py-3 text-xs font-semibold text-amber-950">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />

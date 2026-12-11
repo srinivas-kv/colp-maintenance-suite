@@ -48,11 +48,11 @@ export function Header({
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/95 text-white shadow-xl shadow-slate-950/20 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-slate-950/95 text-white shadow-xl shadow-slate-950/20 backdrop-blur-md">
         {/* Flowing Top Accent Bar */}
-        <div className="animate-gradient-flow h-[2.5px] w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-violet-500" />
+        <div className="animate-gradient-flow h-[3px] w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-violet-500" />
 
-        <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2 px-4 py-2.5">
+        <div className="mx-auto flex h-[60px] max-w-[1600px] items-center justify-between gap-2 px-4">
           {/* Brand Mark — PRO Badge */}
           <div className="flex shrink-0 items-center gap-2.5">
             <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-blue-600 to-cyan-400 shadow-lg shadow-cyan-500/25 ring-1 ring-white/25">
