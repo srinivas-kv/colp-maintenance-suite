@@ -44,7 +44,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let colorRowSeq = 1;
 export const createEmptyColorCodeRow = (colorName = '', imageUrl = ''): ColorCodeRow => ({
-  id: `cc-${Date.now()}-${colorRowSeq++}`,
+  id: `cc-${colorRowSeq++}`,
   colorName,
   imageUrl,
 });
@@ -408,7 +408,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
             <thead className="bg-slate-900 uppercase tracking-wider text-slate-200">
               <tr>
                 <th className="w-12 px-3 py-3 text-center">#</th>
-                <th className="min-w-[180px] px-3 py-3">Color Name / Code</th>
+                <th className="min-w-[180px] px-3 py-3">Color Code Name</th>
                 <th className="min-w-[420px] px-3 py-3">Image URL (Exact — Any Brand)</th>
                 <th className="min-w-[190px] px-3 py-3">Output Path</th>
                 <th className="min-w-[180px] px-3 py-3">Status</th>
@@ -441,7 +441,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
                           value={row.imageUrl}
                           onPaste={(e) => handleCellPaste(e, idx, 'imageUrl')}
                           onChange={(e) => updateRow(row.id, { imageUrl: e.target.value })}
-                          placeholder="https://www.ramtrucks.com/mediaserver/iris?..."
+                          placeholder="e.g. https://www.ramtrucks.com/mediaserver/iris?..."
                           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-700 outline-none focus:border-blue-500"
                         />
                         {exactUrl && (
