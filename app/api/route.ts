@@ -1,166 +1,91 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { rewriteT1Url } from '@/lib/colp-engine';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 export const preferredRegion = 'bom1';
 
-interface CookieSession {
-    cookieHeader: string;
-    expiresAt: number;
-}
+function normalizeAndRewriteT1Url(rawUrl: string): string {
+    let normalized = rawUrl
+        .trim()
+        .replace(/\\\//g, '/')
+        .replace(/\\u0026/gi, '&')
+        .replace(/&amp;/gi, '&');
 
-const sessionCache = new Map<string, CookieSession>();
-const SESSION_TTL_MS = 10 * 60 * 1000;
-
-function extractCookies(headers: Headers): string {
-    const extended = headers as unknown as { getSetCookie?: () => string[] };
-    const rawList =
-        typeof extended.getSetCookie === 'function'
-            ? extended.getSetCookie()
-            : headers.get('set-cookie')
-                ? [headers.get('set-cookie') as string]
-                : [];
-
-    return rawList
-        .map((entry) => entry.split(';')[0]?.trim())
-        .filter(Boolean)
-        .join('; ');
-}
-
-async function getWarmedCookie(origin: string): Promise<string> {
-    const cached = sessionCache.get(origin);
-    if (cached && cached.expiresAt > Date.now()) {
-        return cached.cookieHeader;
-    }
-
-    try {
-        const warmRes = await fetch(`${origin}/`, {
-            method: 'GET',
-            headers: {
-                'User-Agent':
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.9',
-            },
-            cache: 'no-store',
-            signal: AbortSignal.timeout(7000),
-        });
-
-        const cookieHeader = extractCookies(warmRes.headers);
-        if (cookieHeader) {
-            sessionCache.set(origin, {
-                cookieHeader,
-                expiresAt: Date.now() + SESSION_TTL_MS,
-            });
+    if (/^https?%3A/i.test(normalized)) {
+        try {
+            normalized = decodeURIComponent(normalized);
+        } catch {
+            // Keep original string if malformed
         }
-        return cookieHeader;
-    } catch {
-        return '';
     }
+
+    if (/&&pov=/i.test(normalized)) {
+        return normalized.replace(
+            /&&pov=.*$/i,
+            '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
+        );
+    }
+
+    if (/&pov=/i.test(normalized)) {
+        return normalized.replace(
+            /&pov=.*$/i,
+            '&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
+        );
+    }
+
+    return normalized;
 }
 
-async function attemptImageFetch(targetUrl: string): Promise<{
+interface FetchAttemptResult {
     ok: boolean;
     status: number;
     contentType: string;
     buffer?: ArrayBuffer;
     error?: string;
-}> {
-    const parsed = new URL(targetUrl);
-    const cookieHeader = await getWarmedCookie(parsed.origin);
-
-    const headers: Record<string, string> = {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        Referer: `${parsed.origin}/`,
-    };
-
-    if (cookieHeader) {
-        headers.Cookie = cookieHeader;
-    }
-
-    const res = await fetch(targetUrl, {
-        method: 'GET',
-        headers,
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10000),
-    });
-
-    const freshCookies = extractCookies(res.headers);
-    if (freshCookies) {
-        sessionCache.set(parsed.origin, {
-            cookieHeader: freshCookies,
-            expiresAt: Date.now() + SESSION_TTL_MS,
-        });
-    }
-
-    if (!res.ok) {
-        return {
-            ok: false,
-            status: res.status,
-            contentType: res.headers.get('content-type') || '',
-            error: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
-        };
-    }
-
-    const contentType = res.headers.get('content-type') || 'image/png';
-    if (!contentType.startsWith('image/')) {
-        return {
-            ok: false,
-            status: 403,
-            contentType,
-            error: `Blocked by site (returned ${contentType} instead of image)`,
-        };
-    }
-
-    const buffer = await res.arrayBuffer();
-    return { ok: true, status: 200, contentType, buffer };
 }
 
-export async function POST(req: NextRequest) {
+async function fetchImageCandidate(
+    url: string,
+    headers: Record<string, string>
+): Promise<FetchAttemptResult> {
     try {
-        const { url } = await req.json();
-        if (!url || typeof url !== 'string') {
-            return NextResponse.json({ error: 'Missing image URL' }, { status: 400 });
+        const res = await fetch(url, {
+            method: 'GET',
+            headers,
+            cache: 'no-store',
+            signal: AbortSignal.timeout(12000),
+        });
+
+        if (!res.ok) {
+            return {
+                ok: false,
+                status: res.status,
+                contentType: res.headers.get('content-type') || '',
+                error: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
+            };
         }
 
-        const finalUrl = rewriteT1Url(url);
-        const primary = await attemptImageFetch(finalUrl);
-
-        if (primary.ok && primary.buffer) {
-            return new NextResponse(primary.buffer, {
-                status: 200,
-                headers: { 'Content-Type': primary.contentType },
-            });
+        const contentType = res.headers.get('content-type') || 'image/png';
+        if (!contentType.startsWith('image/')) {
+            return {
+                ok: false,
+                status: 403,
+                contentType,
+                error: `Non-image response (${contentType})`,
+            };
         }
 
-        // Fallback: Stellantis IRIS serves all brand COSY-EU hashes from the same shared backend
-        if (finalUrl.includes('/mediaserver/iris')) {
-            const parsed = new URL(finalUrl);
-            const fallbackHost =
-                parsed.hostname === 'www.ramtrucks.com' ? 'www.jeep.com' : 'www.ramtrucks.com';
-            const mirrorUrl = `${parsed.protocol}//${fallbackHost}${parsed.pathname}${parsed.search}`;
-
-            const secondary = await attemptImageFetch(mirrorUrl);
-            if (secondary.ok && secondary.buffer) {
-                return new NextResponse(secondary.buffer, {
-                    status: 200,
-                    headers: { 'Content-Type': secondary.contentType },
-                });
-            }
+        const buffer = await res.arrayBuffer();
+        if (buffer.byteLength === 0) {
+            return {
+                ok: false,
+                status: 502,
+                contentType,
+                error: 'Empty image payload',
+            };
         }
 
-        const isBlocked = primary.status === 403 || primary.status === 429;
-        return NextResponse.json(
-            {
-                error: isBlocked ? `IP Blocked (${primary.error})` : primary.error || 'Failed to fetch image',
-                code: primary.status === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
-            },
-            { status: primary.status || 502 }
-        );
+        return { ok: true, status: 200, contentType, buffer };
     } catch (err) {
         const message =
             err instanceof Error && err.name === 'TimeoutError'
@@ -168,6 +93,90 @@ export async function POST(req: NextRequest) {
                 : err instanceof Error
                     ? err.message
                     : 'Network error';
-        return NextResponse.json({ error: message, code: 'ERROR' }, { status: 502 });
+        return { ok: false, status: 502, contentType: '', error: message };
+    }
+}
+
+export async function POST(req: NextRequest) {
+    try {
+        const { url } = await req.json();
+        if (!url || typeof url !== 'string') {
+            return NextResponse.json({ error: 'Missing image URL', code: 'ERROR' }, { status: 400 });
+        }
+
+        const finalUrl = normalizeAndRewriteT1Url(url);
+        const candidates: { label: string; target: string; headers: Record<string, string> }[] = [
+            // 1. Primary IP-hiding relay (Cloudflare/wsrv.nl edge IP, keeps PNG transparency)
+            {
+                label: 'wsrv-primary',
+                target: `https://wsrv.nl/?url=${encodeURIComponent(finalUrl)}&output=png&n=-1`,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                    Accept: 'image/png,image/*,*/*;q=0.8',
+                },
+            },
+        ];
+
+        // 2. Alternate Stellantis IRIS brand host through wsrv.nl (shared COSY-EU backend)
+        if (finalUrl.includes('/mediaserver/iris')) {
+            try {
+                const parsed = new URL(finalUrl);
+                const mirrorHost =
+                    parsed.hostname === 'www.ramtrucks.com' ? 'www.jeep.com' : 'www.ramtrucks.com';
+                const mirrorUrl = `${parsed.protocol}//${mirrorHost}${parsed.pathname}${parsed.search}`;
+
+                candidates.push({
+                    label: 'wsrv-mirror',
+                    target: `https://wsrv.nl/?url=${encodeURIComponent(mirrorUrl)}&output=png&n=-1`,
+                    headers: {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        Accept: 'image/png,image/*,*/*;q=0.8',
+                    },
+                });
+            } catch {
+                // Ignore URL parse error
+            }
+        }
+
+        // 3. Direct fallback from Vercel bom1
+        candidates.push({
+            label: 'direct-bom1',
+            target: finalUrl,
+            headers: {
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                Accept: 'image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+            },
+        });
+
+        let lastStatus = 502;
+        let lastError = 'Failed to fetch image';
+
+        for (const candidate of candidates) {
+            const result = await fetchImageCandidate(candidate.target, candidate.headers);
+            if (result.ok && result.buffer) {
+                return new NextResponse(result.buffer, {
+                    status: 200,
+                    headers: {
+                        'Content-Type': result.contentType,
+                        'X-Relay-Used': candidate.label,
+                    },
+                });
+            }
+            lastStatus = result.status;
+            lastError = result.error || lastError;
+        }
+
+        const isBlocked = lastStatus === 403 || lastStatus === 429;
+        return NextResponse.json(
+            {
+                error: isBlocked ? `IP Blocked (${lastError})` : lastError,
+                code: lastStatus === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
+            },
+            { status: lastStatus || 502 }
+        );
+    } catch {
+        return NextResponse.json({ error: 'Invalid request body', code: 'ERROR' }, { status: 400 });
     }
 }

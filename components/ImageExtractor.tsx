@@ -41,18 +41,17 @@ export function ImageExtractor({
 }: ImageExtractorProps) {
   const [imgStatus, setImgStatus] = useState<Record<string, string>>({});
   const [isZipping, setIsZipping] = useState(false);
-  const [delayMs, setDelayMs] = useState<number>(2000);
+  const [delayMs, setDelayMs] = useState<number>(1500);
   const [notice, setNotice] = useState<string | null>(null);
   const stopRequestedRef = useRef(false);
 
-  // Strictly include ONLY rows where BOTH CDN Path and T1 Image URL are filled
   const imageRows = enableImageExtraction
     ? rows.filter((r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '')
     : [];
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
-  const fetchViaServer = async (rewrittenUrl: string): Promise<Blob> => {
+  const fetchViaRelay = async (rewrittenUrl: string): Promise<Blob> => {
     const res = await fetch('/api/proxy-image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -64,9 +63,12 @@ export function ImageExtractor({
       const errorObj = new Error(
         err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
       ) as FetchErrorInfo;
-      errorObj.code = err?.code || (res.status === 404 ? 'NOT_FOUND' : 'ERROR');
+      errorObj.code =
+        err?.code ||
+        (res.status === 404 ? 'NOT_FOUND' : res.status === 403 || res.status === 429 ? 'BLOCKED' : 'ERROR');
       throw errorObj;
     }
+
     return res.blob();
   };
 
@@ -83,7 +85,7 @@ export function ImageExtractor({
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const blob = await fetchViaServer(rewrittenUrl);
+      const blob = await fetchViaRelay(rewrittenUrl);
       downloadFile(blob, fileName, 'image/png');
       setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
     } catch (err) {
@@ -123,7 +125,6 @@ export function ImageExtractor({
       const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
       const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
 
-      // 1. Reuse already-downloaded image if multiple trims share the same URL
       const cachedBlob = urlCache.get(rewrittenUrl);
       if (cachedBlob) {
         zip.file(zipPath, cachedBlob);
@@ -132,16 +133,14 @@ export function ImageExtractor({
         continue;
       }
 
-      // 2. Skip immediately if this exact URL already returned 404 earlier in the batch
       if (missingUrlCache.has(rewrittenUrl)) {
         setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
-        failed.push(`${serial},"${folder}",${fileName},"HTTP 404 (Not published on T1)","${rewrittenUrl}"`);
+        failed.push(`${serial},"${folder}",${fileName},"HTTP 404","${rewrittenUrl}"`);
         continue;
       }
 
-      // 3. Human-like jittered pacing between unique network requests
       if (fetchedNetworkCount > 0 && delayMs > 0) {
-        const jitteredMs = Math.round(delayMs * (0.85 + Math.random() * 0.4));
+        const jitteredMs = Math.round(delayMs * (0.85 + Math.random() * 0.3));
         setImgStatus((s) => ({
           ...s,
           [row.id]: `Waiting ${(jitteredMs / 1000).toFixed(1)}s...`,
@@ -157,7 +156,7 @@ export function ImageExtractor({
       fetchedNetworkCount++;
 
       try {
-        const blob = await fetchViaServer(rewrittenUrl);
+        const blob = await fetchViaRelay(rewrittenUrl);
         urlCache.set(rewrittenUrl, blob);
         zip.file(zipPath, blob);
         downloadedCount++;
@@ -167,30 +166,24 @@ export function ImageExtractor({
         const info = err as FetchErrorInfo;
 
         if (info.code === 'NOT_FOUND') {
-          // 404 means this image isn't published on T1 yet — log it and KEEP GOING
           missingUrlCache.add(rewrittenUrl);
           consecutiveBlocks = 0;
           setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
-          failed.push(
-            `${serial},"${folder}",${fileName},"HTTP 404 (Not published on T1)","${rewrittenUrl}"`
-          );
+          failed.push(`${serial},"${folder}",${fileName},"HTTP 404","${rewrittenUrl}"`);
           continue;
         }
 
-        // Rate limit or IP block detected
-        consecutiveBlocks++;
         setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${info.message}` }));
         failed.push(`${serial},"${folder}",${fileName},"${info.message}","${rewrittenUrl}"`);
 
-        if (consecutiveBlocks === 1) {
-          setNotice('Rate limit detected—cooling down for 8 seconds before continuing...');
-          await sleep(8000);
-          setNotice(null);
-        } else {
-          stopRequestedRef.current = true;
-          setNotice(
-            `Stopped automatically after "${info.message}" to protect the server IP from being locked out.`
-          );
+        if (info.code === 'BLOCKED') {
+          consecutiveBlocks++;
+          if (consecutiveBlocks >= 3) {
+            stopRequestedRef.current = true;
+            setNotice(`Stopped after repeated IP blocks (${info.message}).`);
+          } else {
+            await sleep(4000);
+          }
         }
       }
     }
@@ -206,7 +199,7 @@ export function ImageExtractor({
 
     if (downloadedCount === 0 && missingUrlCache.size > 0 && !stopRequestedRef.current) {
       setNotice(
-        'All requested URLs returned HTTP 404 on T1—those 2027 vehicle/color renders are not published on the T1 image server yet.'
+        'Every URL returned HTTP 404 even through the IP-hiding relay—verify one URL with the ↗ icon to confirm it exists on T1.'
       );
     }
 
@@ -259,8 +252,7 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-500">
-            Duplicate URLs are fetched once on the server; missing 404 renders are skipped without
-            stopping valid rows.
+            Routed through IP-hiding image relay; 404 renders are skipped without stopping valid rows.
           </p>
         </div>
 
@@ -274,10 +266,9 @@ export function ImageExtractor({
               onChange={(e) => setDelayMs(Number(e.target.value))}
               className="bg-transparent font-semibold text-slate-800 outline-none"
             >
-              <option value={1000}>1.0s</option>
-              <option value={2000}>2.0s (Safe)</option>
-              <option value={3500}>3.5s</option>
-              <option value={5000}>5.0s</option>
+              <option value={500}>0.5s (Fast)</option>
+              <option value={1500}>1.5s (Safe)</option>
+              <option value={3000}>3.0s</option>
             </select>
           </div>
 
@@ -285,7 +276,6 @@ export function ImageExtractor({
             disabled={imageRows.length === 0 || isZipping}
             onClick={handleExportPowerShellCsv}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
-            title="Download Enter COLP Image Details.csv"
           >
             <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
             Export CSV
@@ -357,7 +347,7 @@ export function ImageExtractor({
                           href={rewrittenUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Open rewritten image URL in new tab to verify"
+                          title="Open rewritten image URL in new tab"
                           className="shrink-0 text-blue-600 hover:text-blue-800"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
