@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="colp-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="50%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#colp-bg)" />
+  <rect x="3" y="3" width="58" height="58" rx="15" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2" />
+
+  <g transform="translate(8, 8) scale(2)">
+    <path d="M12 2.5L20 7V17L12 21.5L4 17V7L12 2.5Z" stroke="#ffffff" stroke-width="1.9" stroke-linejoin="round" stroke-opacity="0.95" />
+    <path d="M13 6.5L8.5 12.5H12L11 17.5L15.5 11.5H12L13 6.5Z" fill="#ffffff" />
+  </g>
+</svg>
