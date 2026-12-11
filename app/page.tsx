@@ -271,7 +271,7 @@ export default function ColpWorkspace() {
       const result = archiveCurrentBatch('Manual Save', title, ticketLinks);
       if (result === 'merged') {
         window.alert(
-          'These exact queries are already in the Vault—updated its title & merged ticket links without creating a duplicate.'
+          'These exact queries are already in History—updated its title & merged ticket links without creating a duplicate.'
         );
       }
     }
@@ -293,7 +293,7 @@ export default function ColpWorkspace() {
   };
 
   const handleClearHistory = () => {
-    if (!window.confirm('Delete all saved Vault batches permanently?')) return;
+    if (!window.confirm('Delete all saved History batches permanently?')) return;
     setHistory([]);
     localStorage.removeItem(HISTORY_STORAGE_KEY);
   };
@@ -303,7 +303,6 @@ export default function ColpWorkspace() {
     (r) => formatColorFileName(r.colorName) !== '' && r.imageUrl.trim() !== ''
   ).length;
 
-  // Live workspace telemetry stats
   const telemetry = useMemo(() => {
     let inserts = 0;
     let updates = 0;
@@ -339,12 +338,12 @@ export default function ColpWorkspace() {
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 sm:p-5">
-        {/* Live Studio Telemetry Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/80 bg-white/85 px-4 py-2.5 shadow-sm backdrop-blur-md">
+        {/* Live Status Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/80 bg-white/90 px-4 py-2.5 shadow-sm backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
-              <Activity className="h-3.5 w-3.5 text-indigo-600" />
-              Live Workspace
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+              <Activity className="h-3.5 w-3.5 animate-pulse text-indigo-600" />
+              Live Summary
             </span>
 
             <span className="h-4 w-px bg-slate-300" />
@@ -354,27 +353,31 @@ export default function ColpWorkspace() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50"
             >
               <Terminal className="h-3 w-3 text-indigo-600" />
-              <span className="text-emerald-700 font-bold">{telemetry.inserts} INS</span>
-              <span className="text-slate-300">/</span>
-              <span className="text-amber-700 font-bold">{telemetry.updates} UPD</span>
-              <span className="text-slate-300">/</span>
-              <span className="text-rose-700 font-bold">{telemetry.deletes} DEL</span>
+              <span className="font-bold text-emerald-700">{telemetry.inserts} Insert</span>
+              <span className="text-slate-300">·</span>
+              <span className="font-bold text-amber-700">{telemetry.updates} Update</span>
+              <span className="text-slate-300">·</span>
+              <span className="font-bold text-rose-700">{telemetry.deletes} Delete</span>
             </button>
 
             <button
               onClick={() => setTab('images')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-cyan-400 hover:bg-cyan-50"
             >
-              <ImageDown className="h-3 w-3 text-cyan-600" />
-              <span>{imageCount} Renders</span>
+              <ImageDown
+                className={`h-3 w-3 text-cyan-600 ${imageCount > 0 ? 'icon-live-download' : ''}`}
+              />
+              <span>{imageCount} Vehicle Images</span>
             </button>
 
             <button
               onClick={() => setTab('color_codes')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-violet-400 hover:bg-violet-50"
             >
-              <Palette className="h-3 w-3 text-violet-600" />
-              <span>{colorCodeCount} Swatches</span>
+              <Palette
+                className={`h-3 w-3 text-violet-600 ${colorCodeCount > 0 ? 'icon-live-tilt' : ''}`}
+              />
+              <span>{colorCodeCount} Color Codes</span>
             </button>
 
             {telemetry.makes.length > 0 && (
@@ -396,8 +399,11 @@ export default function ColpWorkspace() {
 
           <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-700">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-              Auto-Synced
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+              Auto-Saved
             </span>
           </div>
         </div>

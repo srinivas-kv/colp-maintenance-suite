@@ -45,22 +45,30 @@ interface JumpSection {
 const JUMP_SECTIONS: JumpSection[] = [
   {
     id: 'core',
-    label: 'Core',
+    label: 'Basic Info',
     keys: ['action', 'table', 'make', 'model', 'year', 'trim_desc'],
   },
   {
     id: 'specs',
     label: 'Specs & Price',
-    keys: ['drive_type', 'cab_style', 'cab_style_name', 'seating_capacity', 'seating_name', 'doors', 'base_price'],
+    keys: [
+      'drive_type',
+      'cab_style',
+      'cab_style_name',
+      'seating_capacity',
+      'seating_name',
+      'doors',
+      'base_price',
+    ],
   },
   {
     id: 'colors',
-    label: 'Color & Trim',
+    label: 'Colors',
     keys: ['color_code', 'color_description', 'color_type', 'is_default', 'limit'],
   },
   {
     id: 'media',
-    label: 'Media & CDN',
+    label: 'Image URLs',
     keys: ['customCdnPath', 't1ImageUrl'],
   },
 ];
@@ -94,7 +102,7 @@ export function BulkGrid({
   const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
 
-  // Horizontal scroll progress & active jump section (replaces hover edge sliders)
+  // Horizontal scroll progress & active jump section
   const [scrollPercent, setScrollPercent] = useState(0);
   const [activeSection, setActiveSection] = useState<string>('core');
 
@@ -131,7 +139,9 @@ export function BulkGrid({
 
   const availableSections = useMemo(() => {
     const visibleKeySet = new Set(visibleCols.map((c) => c.key));
-    return JUMP_SECTIONS.filter((sec) => sec.keys.some((k) => visibleKeySet.has(k as keyof ColpRow)));
+    return JUMP_SECTIONS.filter((sec) =>
+      sec.keys.some((k) => visibleKeySet.has(k as keyof ColpRow))
+    );
   }, [visibleCols]);
 
   // Auto-calculate column widths to fit full text (except CDN Path & T1 Image URL)
@@ -176,7 +186,7 @@ export function BulkGrid({
     );
   };
 
-  // Smoothly scroll directly to a column section (no intrusive hover arrows)
+  // Smoothly scroll directly to a column section
   const jumpToSection = (section: JumpSection) => {
     const container = scrollRef.current;
     const table = tableRef.current;
@@ -231,7 +241,7 @@ export function BulkGrid({
     return () => window.removeEventListener('resize', handleGridScroll);
   }, [handleGridScroll, colWidths, visibleCols.length]);
 
-  // Hold Shift + Mouse Wheel anywhere over the grid for effortless horizontal panning
+  // Hold Shift + Mouse Wheel anywhere over the grid for horizontal panning
   const handleWheelPan = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.shiftKey || !scrollRef.current) return;
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -494,7 +504,7 @@ export function BulkGrid({
 
   return (
     <section className="space-y-3">
-      {/* Studio Command Toolbar */}
+      {/* Grid Action Toolbar */}
       <div className="sticky top-[62px] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 shadow-md shadow-slate-300/40 backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
@@ -548,14 +558,14 @@ export function BulkGrid({
             {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
           </button>
 
-          {/* Render Lab Columns Toggle */}
+          {/* Image URL Columns Toggle */}
           <label
             className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               enableImageExtraction
                 ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
                 : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
-            title="Unlock CDN Path & T1 Image URL columns for Render Lab"
+            title="Unlock CDN Path & T1 Image URL columns for Vehicle Images"
           >
             <input
               type="checkbox"
@@ -564,7 +574,7 @@ export function BulkGrid({
               className="rounded border-slate-400 accent-cyan-600"
             />
             <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
-            <span>Media Columns</span>
+            <span>Include Image URLs</span>
           </label>
 
           {pinnedCols.length > 0 && (
@@ -579,7 +589,7 @@ export function BulkGrid({
           )}
         </div>
 
-        {/* High-Contrast Section Jump Pills (Replaces Hover Auto-Sliders) */}
+        {/* Section Jump Pills */}
         <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
           <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 xl:inline-flex">
             <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
@@ -605,9 +615,9 @@ export function BulkGrid({
         </div>
       </div>
 
-      {/* Main Studio Grid Card */}
+      {/* Main Grid Card */}
       <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
-        {/* Live Horizontal Scroll Progress Rail */}
+        {/* Horizontal Scroll Progress Rail */}
         <div className="h-1 w-full bg-slate-200">
           <div
             style={{ width: `${Math.max(12, scrollPercent)}%` }}
@@ -615,7 +625,7 @@ export function BulkGrid({
           />
         </div>
 
-        {/* Scrollable Grid Canvas with Subtle Dot-Grid Background */}
+        {/* Scrollable Grid Canvas */}
         <div
           ref={scrollRef}
           onScroll={handleGridScroll}
@@ -902,7 +912,7 @@ export function BulkGrid({
             </tbody>
           </table>
 
-          {/* Quick-Add Strip so Empty Canvas Feels Intentional & Interactive */}
+          {/* Quick-Add Strip */}
           <div className="sticky left-0 flex items-center gap-2 p-3">
             <button
               type="button"
@@ -921,7 +931,7 @@ export function BulkGrid({
           </div>
         </div>
 
-        {/* Studio Bottom Status & Shortcuts Bar */}
+        {/* Bottom Status & Shortcuts Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-slate-300 bg-slate-900 px-4 py-2 text-[11px] text-slate-300">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-cyan-300">

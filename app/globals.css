@@ -16,7 +16,117 @@ body {
     background-size: 18px 18px;
 }
 
-/* Sleek custom scrollbars (Chrome, Edge, Safari & Firefox) */
+/* Live flowing gradient accent bar */
+@keyframes gradientFlow {
+    0% {
+        background-position: 0% 50%;
+    }
+
+    50% {
+        background-position: 100% 50%;
+    }
+
+    100% {
+        background-position: 0% 50%;
+    }
+}
+
+.animate-gradient-flow {
+    background-size: 200% 200%;
+    animation: gradientFlow 4s ease infinite;
+}
+
+/* Live icon micro-animations */
+@keyframes liveFloat {
+
+    0%,
+    100% {
+        transform: translateY(0px);
+    }
+
+    50% {
+        transform: translateY(-2px);
+    }
+}
+
+@keyframes liveDownload {
+
+    0%,
+    100% {
+        transform: translateY(0px);
+    }
+
+    45% {
+        transform: translateY(2.5px);
+    }
+
+    65% {
+        transform: translateY(-1px);
+    }
+}
+
+@keyframes liveTilt {
+
+    0%,
+    100% {
+        transform: rotate(0deg);
+    }
+
+    25% {
+        transform: rotate(-10deg);
+    }
+
+    75% {
+        transform: rotate(10deg);
+    }
+}
+
+@keyframes liveBlink {
+
+    0%,
+    49%,
+    100% {
+        opacity: 1;
+    }
+
+    50%,
+    85% {
+        opacity: 0.35;
+    }
+}
+
+@keyframes liveSpinReverse {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(-360deg);
+    }
+}
+
+.icon-live-float {
+    animation: liveFloat 2.4s ease-in-out infinite;
+}
+
+.icon-live-download {
+    animation: liveDownload 1.8s ease-in-out infinite;
+}
+
+.icon-live-tilt {
+    animation: liveTilt 2.6s ease-in-out infinite;
+}
+
+.icon-live-blink {
+    animation: liveBlink 1.6s ease-in-out infinite;
+}
+
+.group:hover .icon-hover-rewind,
+.icon-active-rewind {
+    animation: liveSpinReverse 4s linear infinite;
+}
+
+/* Sleek custom scrollbars */
 * {
     scrollbar-width: thin;
     scrollbar-color: #94a3b8 #e2e8f0;
