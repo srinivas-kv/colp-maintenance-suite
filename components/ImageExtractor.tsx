@@ -51,25 +51,56 @@ export function ImageExtractor({
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
-  const fetchViaRelay = async (rewrittenUrl: string): Promise<Blob> => {
-    const res = await fetch('/api/proxy-image', {
+  const fetchFromServerPool = async (
+    rewrittenUrl: string,
+    rawUrl: string
+  ): Promise<{ blob: Blob; strategy: string }> => {
+    const payload = JSON.stringify({ url: rewrittenUrl, rawUrl });
+
+    // 1. Primary Node server route (ScraperAPI / Upstream Proxy / PowerShell HTTP/1.1 / Raw / wsrv)
+    const primaryRes = await fetch('/api/proxy-image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: rewrittenUrl }),
+      body: payload,
     });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => null);
-      const errorObj = new Error(
-        err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
-      ) as FetchErrorInfo;
-      errorObj.code =
-        err?.code ||
-        (res.status === 404 ? 'NOT_FOUND' : res.status === 403 || res.status === 429 ? 'BLOCKED' : 'ERROR');
-      throw errorObj;
+    if (primaryRes.ok) {
+      return {
+        blob: await primaryRes.blob(),
+        strategy: primaryRes.headers.get('X-Strategy-Used') || 'server',
+      };
     }
 
-    return res.blob();
+    const primaryErr = await primaryRes.json().catch(() => null);
+
+    // 2. Secondary Vercel Edge Network server route (different IP pool & TLS stack)
+    const edgeRes = await fetch('/api/proxy-image-edge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+
+    if (edgeRes.ok) {
+      return {
+        blob: await edgeRes.blob(),
+        strategy: edgeRes.headers.get('X-Strategy-Used') || 'vercel-edge',
+      };
+    }
+
+    const edgeErr = await edgeRes.json().catch(() => null);
+    const combinedMessage = [
+      primaryErr?.error || `HTTP ${primaryRes.status}`,
+      edgeErr?.error || `edge:${edgeRes.status}`,
+    ].join(' | ');
+
+    const errObj = new Error(combinedMessage) as FetchErrorInfo;
+    errObj.code =
+      primaryRes.status === 404 && edgeRes.status === 404
+        ? 'NOT_FOUND'
+        : primaryRes.status === 403 || primaryRes.status === 429
+        ? 'BLOCKED'
+        : 'ERROR';
+    throw errObj;
   };
 
   const handleDownloadSingle = async (row: ColpRow) => {
@@ -85,14 +116,12 @@ export function ImageExtractor({
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const blob = await fetchViaRelay(rewrittenUrl);
+      const { blob, strategy } = await fetchFromServerPool(rewrittenUrl, row.t1ImageUrl);
       downloadFile(blob, fileName, 'image/png');
-      setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
+      setImgStatus((s) => ({ ...s, [row.id]: `Downloaded (${strategy})` }));
     } catch (err) {
       const info = err as FetchErrorInfo;
-      const label =
-        info.code === 'NOT_FOUND' ? 'Not on T1 (404)' : `FAILED: ${info.message || 'Error'}`;
-      setImgStatus((s) => ({ ...s, [row.id]: label }));
+      setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${info.message}` }));
     }
   };
 
@@ -156,20 +185,20 @@ export function ImageExtractor({
       fetchedNetworkCount++;
 
       try {
-        const blob = await fetchViaRelay(rewrittenUrl);
+        const { blob, strategy } = await fetchFromServerPool(rewrittenUrl, row.t1ImageUrl);
         urlCache.set(rewrittenUrl, blob);
         zip.file(zipPath, blob);
         downloadedCount++;
         consecutiveBlocks = 0;
-        setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
+        setImgStatus((s) => ({ ...s, [row.id]: `Downloaded (${strategy})` }));
       } catch (err) {
         const info = err as FetchErrorInfo;
 
         if (info.code === 'NOT_FOUND') {
           missingUrlCache.add(rewrittenUrl);
           consecutiveBlocks = 0;
-          setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
-          failed.push(`${serial},"${folder}",${fileName},"HTTP 404","${rewrittenUrl}"`);
+          setImgStatus((s) => ({ ...s, [row.id]: `Not on T1: ${info.message}` }));
+          failed.push(`${serial},"${folder}",${fileName},"${info.message}","${rewrittenUrl}"`);
           continue;
         }
 
@@ -180,7 +209,9 @@ export function ImageExtractor({
           consecutiveBlocks++;
           if (consecutiveBlocks >= 3) {
             stopRequestedRef.current = true;
-            setNotice(`Stopped after repeated IP blocks (${info.message}).`);
+            setNotice(
+              'Akamai blocked cloud IPs on 3 consecutive rows. Add SCRAPER_API_KEY in Vercel Environment Variables to rotate residential IPs automatically on the server.'
+            );
           } else {
             await sleep(4000);
           }
@@ -197,9 +228,9 @@ export function ImageExtractor({
       downloadFile(failed.join('\n'), 'FailedDownloads.csv', 'text/csv');
     }
 
-    if (downloadedCount === 0 && missingUrlCache.size > 0 && !stopRequestedRef.current) {
+    if (downloadedCount === 0 && !stopRequestedRef.current) {
       setNotice(
-        'Every URL returned HTTP 404 even through the IP-hiding relay—verify one URL with the ↗ icon to confirm it exists on T1.'
+        '0 images downloaded across all server strategies. Check the trace inside Status or FailedDownloads.csv—if Vercel cloud IPs are blocked, set SCRAPER_API_KEY in Vercel Environment Variables.'
       );
     }
 
@@ -252,7 +283,7 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-500">
-            Routed through IP-hiding image relay; 404 renders are skipped without stopping valid rows.
+            Multi-strategy server downloader (HTTP/1.1 TLS 1.2 + Edge + Raw URL + Residential Proxy).
           </p>
         </div>
 
@@ -356,7 +387,8 @@ export function ImageExtractor({
                     </td>
                     <td className="px-4 py-3">
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
+                        title={status}
+                        className={`inline-flex max-w-xs items-center gap-1 truncate rounded-full px-2.5 py-0.5 font-semibold ${
                           status.startsWith('Downloaded')
                             ? 'bg-emerald-50 text-emerald-700'
                             : status.startsWith('Not on T1')
@@ -368,15 +400,17 @@ export function ImageExtractor({
                             : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {status.startsWith('Downloaded') && <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {status.startsWith('Downloaded') && (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        )}
                         {(status.startsWith('FAILED') || status.startsWith('Not on T1')) && (
-                          <XCircle className="h-3.5 w-3.5" />
+                          <XCircle className="h-3.5 w-3.5 shrink-0" />
                         )}
                         {(status === 'Downloading...' || status.startsWith('Waiting')) && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                         )}
-                        {status === 'Ready' && <Clock className="h-3.5 w-3.5" />}
-                        {status}
+                        {status === 'Ready' && <Clock className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="truncate">{status}</span>
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">

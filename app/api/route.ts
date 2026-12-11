@@ -1,10 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
+import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 export const preferredRegion = 'bom1';
 
-function normalizeAndRewriteT1Url(rawUrl: string): string {
+const PS_USER_AGENT =
+    'Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.4522';
+
+interface FetchResult {
+    ok: boolean;
+    status: number;
+    contentType: string;
+    buffer?: Buffer;
+    error?: string;
+}
+
+function cleanRawUrl(rawUrl: string): string {
     let normalized = rawUrl
         .trim()
         .replace(/\\\//g, '/')
@@ -15,9 +29,14 @@ function normalizeAndRewriteT1Url(rawUrl: string): string {
         try {
             normalized = decodeURIComponent(normalized);
         } catch {
-            // Keep original string if malformed
+            // Keep original if malformed
         }
     }
+    return normalized;
+}
+
+function rewriteT1Url(rawUrl: string): string {
+    const normalized = cleanRawUrl(rawUrl);
 
     if (/&&pov=/i.test(normalized)) {
         return normalized.replace(
@@ -36,142 +55,308 @@ function normalizeAndRewriteT1Url(rawUrl: string): string {
     return normalized;
 }
 
-interface FetchAttemptResult {
-    ok: boolean;
-    status: number;
-    contentType: string;
-    buffer?: ArrayBuffer;
-    error?: string;
+// Mirrors Windows PowerShell Invoke-WebRequest: HTTP/1.1 + TLS 1.2 + minimal headers
+function fetchViaHttp1(
+    targetUrlStr: string,
+    proxyUrlStr?: string,
+    redirectsLeft = 5
+): Promise<FetchResult> {
+    return new Promise((resolve) => {
+        let targetUrl: URL;
+        try {
+            targetUrl = new URL(targetUrlStr);
+        } catch {
+            resolve({ ok: false, status: 400, contentType: '', error: 'Invalid URL' });
+            return;
+        }
+
+        const headers: Record<string, string> = {
+            'User-Agent': PS_USER_AGENT,
+            Accept: '*/*',
+            Connection: 'close',
+        };
+
+        const handleResponse = (res: http.IncomingMessage) => {
+            const status = res.statusCode || 500;
+            const statusText = res.statusMessage || '';
+
+            if (
+                [301, 302, 303, 307, 308].includes(status) &&
+                res.headers.location &&
+                redirectsLeft > 0
+            ) {
+                res.resume();
+                const nextUrl = new URL(res.headers.location, targetUrl).toString();
+                fetchViaHttp1(nextUrl, proxyUrlStr, redirectsLeft - 1).then(resolve);
+                return;
+            }
+
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () => {
+                const buffer = Buffer.concat(chunks);
+                const contentType = res.headers['content-type'] || 'application/octet-stream';
+
+                if (status < 200 || status >= 300) {
+                    resolve({
+                        ok: false,
+                        status,
+                        contentType,
+                        error: `HTTP ${status} ${statusText}`.trim(),
+                    });
+                    return;
+                }
+
+                if (!contentType.startsWith('image/') || buffer.byteLength === 0) {
+                    resolve({
+                        ok: false,
+                        status: 403,
+                        contentType,
+                        error: `Non-image (${contentType})`,
+                    });
+                    return;
+                }
+
+                resolve({ ok: true, status: 200, contentType, buffer });
+            });
+            res.on('error', (err) => {
+                resolve({ ok: false, status: 502, contentType: '', error: err.message });
+            });
+        };
+
+        if (proxyUrlStr) {
+            let proxyUrl: URL;
+            try {
+                proxyUrl = new URL(proxyUrlStr);
+            } catch {
+                resolve({ ok: false, status: 500, contentType: '', error: 'Invalid UPSTREAM_PROXY_URL' });
+                return;
+            }
+
+            const targetPort = Number(targetUrl.port) || 443;
+            const connectHeaders: Record<string, string> = {
+                Host: `${targetUrl.hostname}:${targetPort}`,
+            };
+
+            if (proxyUrl.username || proxyUrl.password) {
+                const auth = Buffer.from(
+                    `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`
+                ).toString('base64');
+                connectHeaders['Proxy-Authorization'] = `Basic ${auth}`;
+            }
+
+            const connectReq = http.request({
+                host: proxyUrl.hostname,
+                port: Number(proxyUrl.port) || 8080,
+                method: 'CONNECT',
+                path: `${targetUrl.hostname}:${targetPort}`,
+                headers: connectHeaders,
+                timeout: 12000,
+            });
+
+            connectReq.on('connect', (proxyRes, socket) => {
+                if (proxyRes.statusCode !== 200) {
+                    socket.destroy();
+                    resolve({
+                        ok: false,
+                        status: proxyRes.statusCode || 502,
+                        contentType: '',
+                        error: `Proxy HTTP ${proxyRes.statusCode}`,
+                    });
+                    return;
+                }
+
+                const tlsSocket = tls.connect({
+                    socket,
+                    servername: targetUrl.hostname,
+                    minVersion: 'TLSv1.2',
+                    maxVersion: 'TLSv1.2',
+                });
+
+                const req = https.request(
+                    {
+                        hostname: targetUrl.hostname,
+                        port: targetPort,
+                        path: `${targetUrl.pathname}${targetUrl.search}`,
+                        method: 'GET',
+                        headers,
+                        createConnection: () => tlsSocket,
+                        timeout: 12000,
+                    },
+                    handleResponse
+                );
+
+                req.on('timeout', () => {
+                    req.destroy();
+                    resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
+                });
+                req.on('error', (err) => {
+                    resolve({ ok: false, status: 502, contentType: '', error: err.message });
+                });
+                req.end();
+            });
+
+            connectReq.on('timeout', () => {
+                connectReq.destroy();
+                resolve({ ok: false, status: 504, contentType: '', error: 'Proxy timeout' });
+            });
+            connectReq.on('error', (err) => {
+                resolve({ ok: false, status: 502, contentType: '', error: err.message });
+            });
+            connectReq.end();
+            return;
+        }
+
+        const isHttp = targetUrl.protocol === 'http:';
+        const req = isHttp
+            ? http.request(
+                {
+                    hostname: targetUrl.hostname,
+                    port: targetUrl.port || 80,
+                    path: `${targetUrl.pathname}${targetUrl.search}`,
+                    method: 'GET',
+                    headers,
+                    timeout: 10000,
+                },
+                handleResponse
+            )
+            : https.request(
+                {
+                    hostname: targetUrl.hostname,
+                    port: targetUrl.port || 443,
+                    path: `${targetUrl.pathname}${targetUrl.search}`,
+                    method: 'GET',
+                    headers,
+                    minVersion: 'TLSv1.2',
+                    maxVersion: 'TLSv1.2',
+                    timeout: 10000,
+                },
+                handleResponse
+            );
+
+        req.on('timeout', () => {
+            req.destroy();
+            resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
+        });
+        req.on('error', (err) => {
+            resolve({ ok: false, status: 502, contentType: '', error: err.message });
+        });
+        req.end();
+    });
 }
 
-async function fetchImageCandidate(
-    url: string,
-    headers: Record<string, string>
-): Promise<FetchAttemptResult> {
+async function fetchViaExternalRelay(relayUrl: string): Promise<FetchResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-        const res = await fetch(url, {
+        const res = await fetch(relayUrl, {
             method: 'GET',
-            headers,
+            headers: { Accept: 'image/png,image/*,*/*;q=0.8' },
             cache: 'no-store',
-            signal: AbortSignal.timeout(12000),
+            signal: controller.signal,
         });
 
+        const contentType = res.headers.get('content-type') || '';
         if (!res.ok) {
-            return {
-                ok: false,
-                status: res.status,
-                contentType: res.headers.get('content-type') || '',
-                error: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
-            };
+            return { ok: false, status: res.status, contentType, error: `HTTP ${res.status}` };
         }
 
-        const contentType = res.headers.get('content-type') || 'image/png';
-        if (!contentType.startsWith('image/')) {
-            return {
-                ok: false,
-                status: 403,
-                contentType,
-                error: `Non-image response (${contentType})`,
-            };
+        const arr = await res.arrayBuffer();
+        if (!contentType.startsWith('image/') || arr.byteLength === 0) {
+            return { ok: false, status: 403, contentType, error: `Non-image (${contentType})` };
         }
 
-        const buffer = await res.arrayBuffer();
-        if (buffer.byteLength === 0) {
-            return {
-                ok: false,
-                status: 502,
-                contentType,
-                error: 'Empty image payload',
-            };
-        }
-
-        return { ok: true, status: 200, contentType, buffer };
+        return { ok: true, status: 200, contentType, buffer: Buffer.from(arr) };
     } catch (err) {
-        const message =
-            err instanceof Error && err.name === 'TimeoutError'
-                ? 'Request timed out'
-                : err instanceof Error
-                    ? err.message
-                    : 'Network error';
-        return { ok: false, status: 502, contentType: '', error: message };
+        const msg = err instanceof Error ? err.message : 'Relay error';
+        return { ok: false, status: 502, contentType: '', error: msg };
+    } finally {
+        clearTimeout(timer);
     }
 }
 
 export async function POST(req: NextRequest) {
     try {
-        const { url } = await req.json();
-        if (!url || typeof url !== 'string') {
+        const body = await req.json();
+        const inputUrl = typeof body?.url === 'string' ? body.url : '';
+        const inputRawUrl = typeof body?.rawUrl === 'string' ? body.rawUrl : '';
+
+        if (!inputUrl && !inputRawUrl) {
             return NextResponse.json({ error: 'Missing image URL', code: 'ERROR' }, { status: 400 });
         }
 
-        const finalUrl = normalizeAndRewriteT1Url(url);
-        const candidates: { label: string; target: string; headers: Record<string, string> }[] = [
-            // 1. Primary IP-hiding relay (Cloudflare/wsrv.nl edge IP, keeps PNG transparency)
-            {
-                label: 'wsrv-primary',
-                target: `https://wsrv.nl/?url=${encodeURIComponent(finalUrl)}&output=png&n=-1`,
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                    Accept: 'image/png,image/*,*/*;q=0.8',
-                },
-            },
-        ];
+        const rewrittenUrl = rewriteT1Url(inputUrl || inputRawUrl);
+        const cleanedRawUrl = inputRawUrl ? cleanRawUrl(inputRawUrl) : '';
+        const singleAmpUrl = rewrittenUrl.includes('&&pov=')
+            ? rewrittenUrl.replace('&&pov=', '&pov=')
+            : '';
 
-        // 2. Alternate Stellantis IRIS brand host through wsrv.nl (shared COSY-EU backend)
-        if (finalUrl.includes('/mediaserver/iris')) {
-            try {
-                const parsed = new URL(finalUrl);
-                const mirrorHost =
-                    parsed.hostname === 'www.ramtrucks.com' ? 'www.jeep.com' : 'www.ramtrucks.com';
-                const mirrorUrl = `${parsed.protocol}//${mirrorHost}${parsed.pathname}${parsed.search}`;
+        const scraperApiKey = process.env.SCRAPER_API_KEY?.trim() || '';
+        const upstreamProxyUrl = process.env.UPSTREAM_PROXY_URL?.trim() || '';
 
-                candidates.push({
-                    label: 'wsrv-mirror',
-                    target: `https://wsrv.nl/?url=${encodeURIComponent(mirrorUrl)}&output=png&n=-1`,
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                        Accept: 'image/png,image/*,*/*;q=0.8',
-                    },
-                });
-            } catch {
-                // Ignore URL parse error
-            }
-        }
-
-        // 3. Direct fallback from Vercel bom1
-        candidates.push({
-            label: 'direct-bom1',
-            target: finalUrl,
-            headers: {
-                'User-Agent':
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                Accept: 'image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.9',
-            },
-        });
-
+        const traces: string[] = [];
         let lastStatus = 502;
         let lastError = 'Failed to fetch image';
 
-        for (const candidate of candidates) {
-            const result = await fetchImageCandidate(candidate.target, candidate.headers);
-            if (result.ok && result.buffer) {
-                return new NextResponse(result.buffer, {
+        const tryStep = async (label: string, fn: () => Promise<FetchResult>) => {
+            const res = await fn();
+            if (res.ok && res.buffer) {
+                return new NextResponse(new Uint8Array(res.buffer), {
                     status: 200,
                     headers: {
-                        'Content-Type': result.contentType,
-                        'X-Relay-Used': candidate.label,
+                        'Content-Type': res.contentType,
+                        'X-Strategy-Used': label,
                     },
                 });
             }
-            lastStatus = result.status;
-            lastError = result.error || lastError;
+            traces.push(`${label}:${res.status}`);
+            lastStatus = res.status;
+            lastError = res.error || `HTTP ${res.status}`;
+            return null;
+        };
+
+        // 1. Rotating Residential IP via ScraperAPI (if configured in Vercel Env Vars)
+        if (scraperApiKey) {
+            const scraperTarget = `https://api.scraperapi.com/?api_key=${encodeURIComponent(
+                scraperApiKey
+            )}&url=${encodeURIComponent(rewrittenUrl)}`;
+            const hit = await tryStep('scraperapi', () => fetchViaExternalRelay(scraperTarget));
+            if (hit) return hit;
         }
+
+        // 2. Custom Upstream HTTP Proxy (if configured in Vercel Env Vars)
+        if (upstreamProxyUrl) {
+            const hit = await tryStep('upstream-proxy', () =>
+                fetchViaHttp1(rewrittenUrl, upstreamProxyUrl)
+            );
+            if (hit) return hit;
+        }
+
+        // 3. Direct PowerShell-exact HTTP/1.1 + TLS 1.2 (rewritten URL)
+        const psHit = await tryStep('ps-http1', () => fetchViaHttp1(rewrittenUrl));
+        if (psHit) return psHit;
+
+        // 4. Single-ampersand &pov= variant (in case &&pov= is rejected)
+        if (singleAmpUrl) {
+            const singleAmpHit = await tryStep('ps-single-amp', () => fetchViaHttp1(singleAmpUrl));
+            if (singleAmpHit) return singleAmpHit;
+        }
+
+        // 5. Raw un-rewritten T1 URL fallback (if fronthero rewrite returned 404)
+        if (cleanedRawUrl && cleanedRawUrl !== rewrittenUrl) {
+            const rawHit = await tryStep('ps-raw', () => fetchViaHttp1(cleanedRawUrl));
+            if (rawHit) return rawHit;
+        }
+
+        // 6. Public wsrv.nl edge relay fallback
+        const wsrvTarget = `https://wsrv.nl/?url=${encodeURIComponent(rewrittenUrl)}&output=png&n=-1`;
+        const wsrvHit = await tryStep('wsrv', () => fetchViaExternalRelay(wsrvTarget));
+        if (wsrvHit) return wsrvHit;
 
         const isBlocked = lastStatus === 403 || lastStatus === 429;
         return NextResponse.json(
             {
-                error: isBlocked ? `IP Blocked (${lastError})` : lastError,
+                error: `${lastError} [${traces.join(', ')}]`,
                 code: lastStatus === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
             },
             { status: lastStatus || 502 }
