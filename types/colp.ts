@@ -1,6 +1,6 @@
 export type TableName = 'fca_ore_color_lookup' | 'fca_ore_drivetype_lookup';
 export type ActionType = 'INSERT' | 'UPDATE' | 'DELETE';
-export type ActiveTab = 'entry' | 'sql' | 'images';
+export type ActiveTab = 'entry' | 'sql' | 'images' | 'history';
 
 export interface ColpRow {
     id: string;
@@ -25,6 +25,16 @@ export interface ColpRow {
     updateSet: Record<string, string>;
     t1ImageUrl: string;
     customCdnPath?: string;
+}
+
+export interface HistoryBatch {
+    id: string;
+    savedAt: string;
+    reason: 'Reset All' | 'Manual Save';
+    rowCount: number;
+    imageCount: number;
+    sql: string;
+    rows: ColpRow[];
 }
 
 export const MAKES = ['RAM', 'JEEP', 'CHRYSLER', 'DODGE', 'FIAT', 'ALFA ROMEO'];

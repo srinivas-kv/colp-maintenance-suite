@@ -1,7 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { Database, FileCode2, HelpCircle, ImageDown, RotateCcw, Table2 } from 'lucide-react';
+import {
+  Database,
+  FileCode2,
+  HelpCircle,
+  History,
+  ImageDown,
+  RotateCcw,
+  Table2,
+} from 'lucide-react';
 import { ActiveTab } from '@/types/colp';
 import { HelpModal } from '@/components/HelpModal';
 
@@ -10,16 +18,35 @@ interface HeaderProps {
   setTab: (tab: ActiveTab) => void;
   rowCount: number;
   imageCount: number;
+  historyCount: number;
   onResetAll: () => void;
 }
 
-export function Header({ tab, setTab, rowCount, imageCount, onResetAll }: HeaderProps) {
+export function Header({
+  tab,
+  setTab,
+  rowCount,
+  imageCount,
+  historyCount,
+  onResetAll,
+}: HeaderProps) {
   const [showHelp, setShowHelp] = useState(false);
 
   const tabs: { id: ActiveTab; label: string; badge?: number; icon: React.ReactNode }[] = [
     { id: 'entry', label: 'Bulk Grid', badge: rowCount, icon: <Table2 className="h-4 w-4" /> },
     { id: 'sql', label: 'Generated SQL', icon: <FileCode2 className="h-4 w-4" /> },
-    { id: 'images', label: 'Image Extractor', badge: imageCount, icon: <ImageDown className="h-4 w-4" /> },
+    {
+      id: 'images',
+      label: 'Image Extractor',
+      badge: imageCount,
+      icon: <ImageDown className="h-4 w-4" />,
+    },
+    {
+      id: 'history',
+      label: 'History',
+      badge: historyCount,
+      icon: <History className="h-4 w-4" />,
+    },
   ];
 
   return (
@@ -73,7 +100,7 @@ export function Header({ tab, setTab, rowCount, imageCount, onResetAll }: Header
             <button
               onClick={onResetAll}
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
-              title="Clear all rows and reset saved data"
+              title="Archive current batch to History and clear the grid"
             >
               <RotateCcw className="h-4 w-4" />
               <span>Reset All</span>
