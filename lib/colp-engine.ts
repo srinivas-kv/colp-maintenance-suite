@@ -137,7 +137,12 @@ export function getFolderFromCdn(cdn: string): string {
     return parts.join('/');
 }
 
-export function getFileNameFromCdn(cdn: string, fallbackColorCode: string): string {
+export function getFileNameFromCdn(cdn: string, colorCode: string): string {
+    const code = colorCode.trim();
+    if (code) {
+        return /\.png$/i.test(code) ? code : `${code}.png`;
+    }
+
     if (cdn) {
         const normalized = cdn
             .trim()
@@ -149,8 +154,8 @@ export function getFileNameFromCdn(cdn: string, fallbackColorCode: string): stri
             return lastSegment;
         }
     }
-    const code = fallbackColorCode.trim();
-    return code ? `${code}.png` : 'image.png';
+
+    return 'image.png';
 }
 
 export function downloadFile(content: BlobPart, filename: string, type = 'text/plain') {

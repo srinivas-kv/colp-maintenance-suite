@@ -2,7 +2,15 @@
 
 import { useState } from 'react';
 import JSZip from 'jszip';
-import { CheckCircle2, Clock, Download, ImageDown, Loader2, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  ImageDown,
+  Loader2,
+  XCircle,
+} from 'lucide-react';
 import { ColpRow } from '@/types/colp';
 import { downloadFile, getFileNameFromCdn, getFolderFromCdn } from '@/lib/colp-engine';
 
@@ -33,8 +41,9 @@ export function ImageExtractor({
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error || 'Download failed');
+      const err = await res.json().catch(() => null);
+      const message = err?.error || `HTTP ${res.status} ${res.statusText}`.trim();
+      throw new Error(message);
     }
     return res.blob();
   };
@@ -95,6 +104,17 @@ export function ImageExtractor({
     setIsZipping(false);
   };
 
+  const handleExportPowerShellCsv = () => {
+    const csvLines = ['CDNPath,ImageName,T1ImageUrl'];
+    for (const row of imageRows) {
+      const cdn = (row.customCdnPath?.trim() || '').replace(/"/g, '""');
+      const fileName = getFileNameFromCdn(cdn, row.color_code).replace(/\.png$/i, '');
+      const t1 = row.t1ImageUrl.trim().replace(/"/g, '""');
+      csvLines.push(`"${cdn}","${fileName}","${t1}"`);
+    }
+    downloadFile(csvLines.join('\n'), 'Enter COLP Image Details.csv', 'text/csv');
+  };
+
   if (!enableImageExtraction) {
     return (
       <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center shadow-sm">
@@ -129,18 +149,30 @@ export function ImageExtractor({
           </p>
         </div>
 
-        <button
-          disabled={isZipping || imageRows.length === 0}
-          onClick={handleDownloadImagesZip}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-        >
-          {isZipping ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Download className="h-4 w-4" />
-          )}
-          {isZipping ? 'Downloading & Zipping...' : 'Download color_trim.zip'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            disabled={imageRows.length === 0}
+            onClick={handleExportPowerShellCsv}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+            title="Download Enter COLP Image Details.csv for your local PowerShell script"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+            Export CSV for PowerShell
+          </button>
+
+          <button
+            disabled={isZipping || imageRows.length === 0}
+            onClick={handleDownloadImagesZip}
+            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+          >
+            {isZipping ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            {isZipping ? 'Downloading & Zipping...' : 'Download color_trim.zip'}
+          </button>
+        </div>
       </div>
 
       <div className="overflow-x-auto">
