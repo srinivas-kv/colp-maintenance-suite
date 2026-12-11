@@ -360,7 +360,7 @@ export function ShareBatchModal({ payload, sourceLabel, onClose }: ShareBatchMod
                       setToEmail(e.target.value);
                       saveRecipients(e.target.value, ccEmail);
                     }}
-                    placeholder="julian@company.com, qa-team@company.com"
+                    placeholder="recipient@company.com"
                     className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
                   />
                 </div>
@@ -375,7 +375,7 @@ export function ShareBatchModal({ payload, sourceLabel, onClose }: ShareBatchMod
                       setCcEmail(e.target.value);
                       saveRecipients(toEmail, e.target.value);
                     }}
-                    placeholder="manager@company.com"
+                    placeholder="cc-team@company.com"
                     className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500"
                   />
                 </div>

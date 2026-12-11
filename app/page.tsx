@@ -6,6 +6,7 @@ import { ActiveTab, ColorCodeRow, ColpRow, HistoryBatch } from '@/types/colp';
 import { buildOrderedSql, createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
 import { SharePayload, exportStyledExcelXlsx } from '@/lib/share-utils';
 import { Header } from '@/components/Header';
+import { Footer } from '@/components/Footer';
 import { BulkGrid } from '@/components/BulkGrid';
 import { SqlViewer } from '@/components/SqlViewer';
 import { ImageExtractor } from '@/components/ImageExtractor';
@@ -387,7 +388,7 @@ export default function ColpWorkspace() {
   };
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 via-slate-100 to-slate-200/70 text-slate-900">
+    <div className="flex min-h-screen flex-col bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 via-slate-100 to-slate-200/70 text-slate-900">
       <Header
         tab={tab}
         setTab={setTab}
@@ -398,7 +399,7 @@ export default function ColpWorkspace() {
         onResetAll={handleResetAll}
       />
 
-      <main className="mx-auto max-w-[1600px] space-y-4 p-4 sm:p-5">
+      <main className="mx-auto w-full max-w-[1600px] flex-1 space-y-4 p-4 sm:p-5">
         {/* Summary & Quick Share Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/80 bg-white/90 px-4 py-2.5 shadow-sm backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -518,6 +519,8 @@ export default function ColpWorkspace() {
           />
         )}
       </main>
+
+      <Footer />
 
       {metadataModalMode && (
         <BatchMetadataModal
