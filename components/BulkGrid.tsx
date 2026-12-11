@@ -44,6 +44,9 @@ const ACTION_STYLES: Record<ActionType | '', string> = {
 };
 
 const FIXED_WIDTH_COLS = new Set(['customCdnPath', 't1ImageUrl']);
+const SELECT_COLS = new Set(['action', 'table', 'make', 'color_type', 'is_default']);
+
+const formatBasePrice = (val: string) => val.replace(/\D/g, '');
 
 export function BulkGrid({
   rows,
@@ -67,6 +70,7 @@ export function BulkGrid({
   const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
 
+  const tableRef = useRef<HTMLTableElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -168,8 +172,8 @@ export function BulkGrid({
     return () => window.removeEventListener('mouseup', handleMouseUp);
   }, []);
 
-  // Helper to write a value safely to a row/col
-  const assignCellValue = (updated: ColpRow, key: keyof ColpRow, clean: string) => {
+  // Helper to write a value safely to a row/col (with Base Price digit-only formatting)
+  const assignCellValue = useCallback((updated: ColpRow, key: keyof ColpRow, clean: string) => {
     if (key === 'action') {
       const upper = clean.toUpperCase();
       if (upper === '' || upper === 'INSERT' || upper === 'UPDATE' || upper === 'DELETE') {
@@ -183,47 +187,27 @@ export function BulkGrid({
       ) {
         updated.table = clean as TableName | '';
       }
+    } else if (key === 'make') {
+      const upper = clean.toUpperCase();
+      if (upper === '' || MAKES.includes(upper)) {
+        updated.make = upper;
+      }
+    } else if (key === 'color_type') {
+      const upper = clean.toUpperCase();
+      if (upper === '' || ['M', 'D', 'L'].includes(upper)) {
+        updated.color_type = upper;
+      }
+    } else if (key === 'is_default') {
+      const upper = clean.toUpperCase();
+      if (upper === '' || ['Y', 'N'].includes(upper)) {
+        updated.is_default = upper;
+      }
+    } else if (key === 'base_price') {
+      updated.base_price = formatBasePrice(clean);
     } else if (key !== 'updateSet' && key !== 'id') {
       (updated as unknown as Record<string, unknown>)[key] = clean;
     }
-  };
-
-  // Global Ctrl+C for copying 1 or multiple selected cells
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
-      if (!selRange) return;
-
-      const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-      const isTextHighlighted =
-        active &&
-        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
-        active.selectionStart !== null &&
-        active.selectionEnd !== null &&
-        active.selectionStart !== active.selectionEnd;
-
-      // If user highlighted partial text inside a single input, let browser copy that text
-      if (selectedCellCount === 1 && isTextHighlighted) return;
-
-      e.preventDefault();
-      const lines: string[] = [];
-      for (let r = selRange.minR; r <= selRange.maxR; r++) {
-        const row = rows[r];
-        if (!row) continue;
-        const vals: string[] = [];
-        for (let c = selRange.minC; c <= selRange.maxC; c++) {
-          const col = visibleCols[c];
-          if (!col) continue;
-          vals.push(String(row[col.key] ?? ''));
-        }
-        lines.push(vals.join('\t'));
-      }
-      navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selRange, selectedCellCount, rows, visibleCols]);
+  }, []);
 
   const applyPasteData = useCallback(
     (raw: string, startRowIdx: number, startColIdx: number) => {
@@ -253,7 +237,7 @@ export function BulkGrid({
         return;
       }
 
-      // Multi-cell TSV paste starting at target cell
+      // Single or multi-cell TSV paste starting at target cell
       setRows((prev) => {
         const next = [...prev];
         lines.forEach((line, rOffset) => {
@@ -273,21 +257,97 @@ export function BulkGrid({
         return next;
       });
     },
-    [selRange, selectedCellCount, visibleCols, setRows]
+    [selRange, selectedCellCount, visibleCols, setRows, assignCellValue]
   );
 
-  const handleCellPaste = (e: React.ClipboardEvent, startRowIdx: number, startColIdx: number) => {
-    const raw = e.clipboardData.getData('text/plain');
-    const isMultiLineOrTab = raw.includes('\t') || raw.includes('\n');
+  // Global Ctrl+C for copying 1 or multiple selected cells
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (showColorModal) return;
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
+      if (!selRange) return;
 
-    // Intercept if pasting multi-cell data OR pasting into a multi-cell selection
-    if (!isMultiLineOrTab && selectedCellCount <= 1) return;
+      const active = document.activeElement as HTMLElement | null;
+      const isOutsideTable =
+        active &&
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) &&
+        tableRef.current &&
+        !tableRef.current.contains(active);
 
-    e.preventDefault();
-    const targetR = selRange && selectedCellCount > 1 ? selRange.minR : startRowIdx;
-    const targetC = selRange && selectedCellCount > 1 ? selRange.minC : startColIdx;
-    applyPasteData(raw, targetR, targetC);
-  };
+      if (isOutsideTable) return;
+
+      const inputEl = active as HTMLInputElement | HTMLTextAreaElement | null;
+      const isTextHighlighted =
+        inputEl &&
+        (inputEl.tagName === 'INPUT' || inputEl.tagName === 'TEXTAREA') &&
+        inputEl.selectionStart !== null &&
+        inputEl.selectionEnd !== null &&
+        inputEl.selectionStart !== inputEl.selectionEnd;
+
+      // If user highlighted partial text inside a single input, let browser copy that text
+      if (selectedCellCount === 1 && isTextHighlighted) return;
+
+      e.preventDefault();
+      const lines: string[] = [];
+      for (let r = selRange.minR; r <= selRange.maxR; r++) {
+        const row = rows[r];
+        if (!row) continue;
+        const vals: string[] = [];
+        for (let c = selRange.minC; c <= selRange.maxC; c++) {
+          const col = visibleCols[c];
+          if (!col) continue;
+          vals.push(String(row[col.key] ?? ''));
+        }
+        lines.push(vals.join('\t'));
+      }
+      navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showColorModal, selRange, selectedCellCount, rows, visibleCols]);
+
+  // Global Ctrl+V for pasting across 1 or multiple selected cells (works on inputs, selects, and dragged ranges)
+  useEffect(() => {
+    const handleGlobalPaste = (e: ClipboardEvent) => {
+      if (showColorModal || !selRange) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      const isOutsideTable =
+        active &&
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) &&
+        tableRef.current &&
+        !tableRef.current.contains(active);
+
+      // Don't hijack paste inside Bulk Fill or external inputs
+      if (isOutsideTable) return;
+
+      // Also don't hijack paste inside an UPDATE SET row input
+      if (active && active.closest('tr[data-update-set-row="true"]')) return;
+
+      const raw = e.clipboardData?.getData('text/plain') ?? '';
+      if (!raw) return;
+
+      const isMultiLineOrTab = raw.includes('\t') || raw.includes('\n');
+      const targetCol = visibleCols[selRange.minC];
+      const isSpecialSingleCell =
+        targetCol && (SELECT_COLS.has(targetCol.key) || targetCol.key === 'base_price');
+
+      // Intercept if: multi-cell selection, multi-cell clipboard data, dropdown/base_price cell, or non-input focus
+      if (
+        selectedCellCount > 1 ||
+        isMultiLineOrTab ||
+        isSpecialSingleCell ||
+        active?.tagName !== 'INPUT'
+      ) {
+        e.preventDefault();
+        applyPasteData(raw, selRange.minR, selRange.minC);
+      }
+    };
+
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => window.removeEventListener('paste', handleGlobalPaste);
+  }, [showColorModal, selRange, selectedCellCount, visibleCols, applyPasteData]);
 
   const updateScrollBounds = useCallback(() => {
     const el = scrollRef.current;
@@ -337,15 +397,26 @@ export function BulkGrid({
       window.removeEventListener('resize', updateScrollBounds);
       stopAutoScroll();
     };
-  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length, enableImageExtraction, colWidths]);
+  }, [
+    updateScrollBounds,
+    stopAutoScroll,
+    tableFilter,
+    rows.length,
+    enableImageExtraction,
+    colWidths,
+  ]);
 
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
+    if (typeof patch.base_price === 'string') {
+      patch = { ...patch, base_price: formatBasePrice(patch.base_price) };
+    }
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
   const updateSetField = (id: string, col: string, val: string) => {
+    const cleaned = col === 'base_price' ? formatBasePrice(val) : val;
     setRows((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, updateSet: { ...r.updateSet, [col]: val } } : r))
+      prev.map((r) => (r.id === id ? { ...r, updateSet: { ...r.updateSet, [col]: cleaned } } : r))
     );
   };
 
@@ -374,13 +445,15 @@ export function BulkGrid({
 
   const handleBulkApply = () => {
     const targetAll = selectedIds.size === 0;
+    const finalVal = bulkCol === 'base_price' ? formatBasePrice(bulkVal) : bulkVal;
+
     setRows((prev) =>
       prev.map((r) => {
         if (!targetAll && !selectedIds.has(r.id)) return r;
         if (bulkMode === 'UPDATE_SET') {
-          return { ...r, action: 'UPDATE', updateSet: { ...r.updateSet, [bulkCol]: bulkVal } };
+          return { ...r, action: 'UPDATE', updateSet: { ...r.updateSet, [bulkCol]: finalVal } };
         }
-        return { ...r, [bulkCol]: bulkVal };
+        return { ...r, [bulkCol]: finalVal };
       })
     );
   };
@@ -592,7 +665,7 @@ export function BulkGrid({
           onScroll={updateScrollBounds}
           className="overflow-auto min-h-[460px] max-h-[68vh]"
         >
-          <table className="w-max min-w-full border-collapse text-sm select-none">
+          <table ref={tableRef} className="w-max min-w-full border-collapse text-sm select-none">
             <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
               <tr>
                 <th
@@ -719,7 +792,6 @@ export function BulkGrid({
                             {col.key === 'action' ? (
                               <select
                                 value={row.action}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) =>
                                   updateRow(row.id, { action: e.target.value as ActionType | '' })
                                 }
@@ -733,7 +805,6 @@ export function BulkGrid({
                             ) : col.key === 'table' ? (
                               <select
                                 value={row.table}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) =>
                                   updateRow(row.id, { table: e.target.value as TableName | '' })
                                 }
@@ -748,7 +819,6 @@ export function BulkGrid({
                             ) : col.key === 'make' ? (
                               <select
                                 value={row.make}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) => updateRow(row.id, { make: e.target.value })}
                                 className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
                               >
@@ -762,7 +832,6 @@ export function BulkGrid({
                             ) : col.key === 'color_type' ? (
                               <select
                                 value={row.color_type}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
                                 className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
                               >
@@ -774,7 +843,6 @@ export function BulkGrid({
                             ) : col.key === 'is_default' ? (
                               <select
                                 value={row.is_default}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
                                 className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
                               >
@@ -785,7 +853,6 @@ export function BulkGrid({
                             ) : (
                               <input
                                 value={val}
-                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
                                 onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
                                 className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50 select-text"
                               />
@@ -796,7 +863,7 @@ export function BulkGrid({
                     </tr>
 
                     {row.action === 'UPDATE' && (
-                      <tr className="bg-amber-50/80">
+                      <tr data-update-set-row="true" className="bg-amber-50/80">
                         <td
                           colSpan={visibleCols.length + 2}
                           className="border-b border-amber-200 px-4 py-2 text-xs"
