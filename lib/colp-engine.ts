@@ -159,15 +159,31 @@ export function getFileNameFromCdn(cdn: string, colorCode: string): string {
 }
 
 export function rewriteT1Url(rawUrl: string): string {
-    const normalized = rawUrl
+    let normalized = rawUrl
         .trim()
         .replace(/\\\//g, '/')
-        .replace(/\\u0026/gi, '&');
+        .replace(/\\u0026/gi, '&')
+        .replace(/&amp;/gi, '&');
+
+    if (/^https?%3A/i.test(normalized)) {
+        try {
+            normalized = decodeURIComponent(normalized);
+        } catch {
+            // Keep original if malformed encoding
+        }
+    }
 
     if (/&&pov=/i.test(normalized)) {
         return normalized.replace(
             /&&pov=.*$/i,
             '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
+        );
+    }
+
+    if (/&pov=/i.test(normalized)) {
+        return normalized.replace(
+            /&pov=.*$/i,
+            '&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
         );
     }
 

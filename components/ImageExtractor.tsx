@@ -28,6 +28,10 @@ interface ImageExtractorProps {
   setEnableImageExtraction: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+interface FetchErrorInfo extends Error {
+  code?: 'NOT_FOUND' | 'BLOCKED' | 'ERROR';
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function ImageExtractor({
@@ -37,8 +41,8 @@ export function ImageExtractor({
 }: ImageExtractorProps) {
   const [imgStatus, setImgStatus] = useState<Record<string, string>>({});
   const [isZipping, setIsZipping] = useState(false);
-  const [delayMs, setDelayMs] = useState<number>(2500);
-  const [blockWarning, setBlockWarning] = useState<string | null>(null);
+  const [delayMs, setDelayMs] = useState<number>(2000);
+  const [notice, setNotice] = useState<string | null>(null);
   const stopRequestedRef = useRef(false);
 
   // Strictly include ONLY rows where BOTH CDN Path and T1 Image URL are filled
@@ -57,8 +61,11 @@ export function ImageExtractor({
 
     if (!res.ok) {
       const err = await res.json().catch(() => null);
-      const message = err?.error || `HTTP ${res.status} ${res.statusText}`.trim();
-      throw new Error(message);
+      const errorObj = new Error(
+        err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
+      ) as FetchErrorInfo;
+      errorObj.code = err?.code || (res.status === 404 ? 'NOT_FOUND' : 'ERROR');
+      throw errorObj;
     }
     return res.blob();
   };
@@ -70,7 +77,7 @@ export function ImageExtractor({
       return;
     }
 
-    setBlockWarning(null);
+    setNotice(null);
     const fileName = getFileNameFromCdn(cdn, row.color_code);
     const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
 
@@ -80,27 +87,26 @@ export function ImageExtractor({
       downloadFile(blob, fileName, 'image/png');
       setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
     } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Unknown error';
-      setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${reason}` }));
-      if (reason.includes('403') || reason.includes('404') || reason.includes('429')) {
-        setBlockWarning(
-          'The server received an error from ramtrucks.com. If Vercel’s cloud IP is blocked by Akamai, add UPSTREAM_PROXY_URL in Vercel → Settings → Environment Variables and redeploy.'
-        );
-      }
+      const info = err as FetchErrorInfo;
+      const label =
+        info.code === 'NOT_FOUND' ? 'Not on T1 (404)' : `FAILED: ${info.message || 'Error'}`;
+      setImgStatus((s) => ({ ...s, [row.id]: label }));
     }
   };
 
   const handleDownloadImagesZip = async () => {
     setIsZipping(true);
-    setBlockWarning(null);
+    setNotice(null);
     stopRequestedRef.current = false;
 
     const zip = new JSZip();
     const urlCache = new Map<string, Blob>();
+    const missingUrlCache = new Set<string>();
     const failed: string[] = ['SerialNumber,Folder,ImageName,Reason,RewrittenUrl'];
     let serial = 0;
-    let consecutiveFailures = 0;
+    let consecutiveBlocks = 0;
     let fetchedNetworkCount = 0;
+    let downloadedCount = 0;
 
     for (const row of imageRows) {
       if (stopRequestedRef.current) {
@@ -117,17 +123,30 @@ export function ImageExtractor({
       const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
       const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
 
-      // Reuse already-downloaded image if multiple trims share the same URL
+      // 1. Reuse already-downloaded image if multiple trims share the same URL
       const cachedBlob = urlCache.get(rewrittenUrl);
       if (cachedBlob) {
         zip.file(zipPath, cachedBlob);
+        downloadedCount++;
         setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded (Cached)' }));
         continue;
       }
 
+      // 2. Skip immediately if this exact URL already returned 404 earlier in the batch
+      if (missingUrlCache.has(rewrittenUrl)) {
+        setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
+        failed.push(`${serial},"${folder}",${fileName},"HTTP 404 (Not published on T1)","${rewrittenUrl}"`);
+        continue;
+      }
+
+      // 3. Human-like jittered pacing between unique network requests
       if (fetchedNetworkCount > 0 && delayMs > 0) {
-        setImgStatus((s) => ({ ...s, [row.id]: `Waiting ${(delayMs / 1000).toFixed(1)}s...` }));
-        await sleep(delayMs);
+        const jitteredMs = Math.round(delayMs * (0.85 + Math.random() * 0.4));
+        setImgStatus((s) => ({
+          ...s,
+          [row.id]: `Waiting ${(jitteredMs / 1000).toFixed(1)}s...`,
+        }));
+        await sleep(jitteredMs);
         if (stopRequestedRef.current) {
           setImgStatus((s) => ({ ...s, [row.id]: 'Stopped' }));
           continue;
@@ -141,35 +160,54 @@ export function ImageExtractor({
         const blob = await fetchViaServer(rewrittenUrl);
         urlCache.set(rewrittenUrl, blob);
         zip.file(zipPath, blob);
+        downloadedCount++;
+        consecutiveBlocks = 0;
         setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
-        consecutiveFailures = 0;
       } catch (err) {
-        const reason = err instanceof Error ? err.message : 'Unknown error';
-        setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${reason}` }));
-        failed.push(`${serial},"${folder}",${fileName},"${reason}","${rewrittenUrl}"`);
-        consecutiveFailures++;
+        const info = err as FetchErrorInfo;
 
-        if (
-          reason.includes('403') ||
-          reason.includes('429') ||
-          reason.includes('Blocked') ||
-          consecutiveFailures >= 2
-        ) {
+        if (info.code === 'NOT_FOUND') {
+          // 404 means this image isn't published on T1 yet — log it and KEEP GOING
+          missingUrlCache.add(rewrittenUrl);
+          consecutiveBlocks = 0;
+          setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
+          failed.push(
+            `${serial},"${folder}",${fileName},"HTTP 404 (Not published on T1)","${rewrittenUrl}"`
+          );
+          continue;
+        }
+
+        // Rate limit or IP block detected
+        consecutiveBlocks++;
+        setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${info.message}` }));
+        failed.push(`${serial},"${folder}",${fileName},"${info.message}","${rewrittenUrl}"`);
+
+        if (consecutiveBlocks === 1) {
+          setNotice('Rate limit detected—cooling down for 8 seconds before continuing...');
+          await sleep(8000);
+          setNotice(null);
+        } else {
           stopRequestedRef.current = true;
-          setBlockWarning(
-            `Stopped after "${reason}". If Vercel’s datacenter IP is blocked by Akamai, set UPSTREAM_PROXY_URL in Vercel Environment Variables and redeploy.`
+          setNotice(
+            `Stopped automatically after "${info.message}" to protect the server IP from being locked out.`
           );
         }
       }
     }
 
-    if (urlCache.size > 0) {
+    if (downloadedCount > 0) {
       const zipBlob = await zip.generateAsync({ type: 'blob' });
       downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
     }
 
     if (failed.length > 1) {
       downloadFile(failed.join('\n'), 'FailedDownloads.csv', 'text/csv');
+    }
+
+    if (downloadedCount === 0 && missingUrlCache.size > 0 && !stopRequestedRef.current) {
+      setNotice(
+        'All requested URLs returned HTTP 404 on T1—those 2027 vehicle/color renders are not published on the T1 image server yet.'
+      );
     }
 
     setIsZipping(false);
@@ -221,7 +259,8 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-500">
-            Duplicate URLs are fetched once on the server and reused across folders.
+            Duplicate URLs are fetched once on the server; missing 404 renders are skipped without
+            stopping valid rows.
           </p>
         </div>
 
@@ -235,10 +274,10 @@ export function ImageExtractor({
               onChange={(e) => setDelayMs(Number(e.target.value))}
               className="bg-transparent font-semibold text-slate-800 outline-none"
             >
-              <option value={1500}>1.5s</option>
-              <option value={2500}>2.5s (Safe)</option>
-              <option value={4000}>4.0s</option>
-              <option value={6000}>6.0s</option>
+              <option value={1000}>1.0s</option>
+              <option value={2000}>2.0s (Safe)</option>
+              <option value={3500}>3.5s</option>
+              <option value={5000}>5.0s</option>
             </select>
           </div>
 
@@ -273,10 +312,10 @@ export function ImageExtractor({
         </div>
       </div>
 
-      {blockWarning && (
+      {notice && (
         <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs font-medium text-amber-900">
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-          <span>{blockWarning}</span>
+          <span>{notice}</span>
         </div>
       )}
 
@@ -330,6 +369,8 @@ export function ImageExtractor({
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
                           status.startsWith('Downloaded')
                             ? 'bg-emerald-50 text-emerald-700'
+                            : status.startsWith('Not on T1')
+                            ? 'bg-amber-50 text-amber-700'
                             : status.startsWith('FAILED')
                             ? 'bg-rose-50 text-rose-700'
                             : status === 'Downloading...' || status.startsWith('Waiting')
@@ -338,7 +379,9 @@ export function ImageExtractor({
                         }`}
                       >
                         {status.startsWith('Downloaded') && <CheckCircle2 className="h-3.5 w-3.5" />}
-                        {status.startsWith('FAILED') && <XCircle className="h-3.5 w-3.5" />}
+                        {(status.startsWith('FAILED') || status.startsWith('Not on T1')) && (
+                          <XCircle className="h-3.5 w-3.5" />
+                        )}
                         {(status === 'Downloading...' || status.startsWith('Waiting')) && (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         )}
