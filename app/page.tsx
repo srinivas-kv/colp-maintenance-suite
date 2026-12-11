@@ -48,6 +48,44 @@ function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
   ).length;
 }
 
+// Build a stable fingerprint of SQL + all cell values (ignoring transient row IDs)
+function getBatchFingerprint(rows: ColpRow[], sql: string): string {
+  const normalizedRows = rows.map((row) => {
+    const sortedUpdateSet: Record<string, string> = {};
+    for (const k of Object.keys(row.updateSet || {}).sort()) {
+      const val = (row.updateSet[k] ?? '').trim();
+      if (val !== '') sortedUpdateSet[k] = val;
+    }
+
+    const fields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (k === 'id' || k === 'updateSet') continue;
+      fields[k] = typeof v === 'string' ? v.trim() : '';
+    }
+
+    return { ...fields, updateSet: sortedUpdateSet };
+  });
+
+  return JSON.stringify({
+    sql: sql.trim(),
+    rows: normalizedRows,
+  });
+}
+
+function deduplicateHistory(batches: HistoryBatch[]): HistoryBatch[] {
+  const seen = new Set<string>();
+  const unique: HistoryBatch[] = [];
+
+  for (const batch of batches) {
+    const fp = getBatchFingerprint(batch.rows || [], batch.sql || '');
+    if (seen.has(fp)) continue;
+    seen.add(fp);
+    unique.push(batch);
+  }
+
+  return unique.slice(0, MAX_HISTORY_BATCHES);
+}
+
 export default function ColpWorkspace() {
   const [tab, setTab] = useState<ActiveTab>('entry');
   const [rows, setRows] = useState<ColpRow[]>(() => [createEmptyRow()]);
@@ -58,7 +96,7 @@ export default function ColpWorkspace() {
   const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
-  // Restore saved state on mount
+  // Restore saved state on mount (and clean up any existing duplicate history entries)
   useEffect(() => {
     try {
       const savedRows = localStorage.getItem(STORAGE_KEY);
@@ -82,7 +120,7 @@ export default function ColpWorkspace() {
       if (savedHistory) {
         const parsedHistory = JSON.parse(savedHistory);
         if (Array.isArray(parsedHistory)) {
-          setHistory(parsedHistory.slice(0, MAX_HISTORY_BATCHES));
+          setHistory(deduplicateHistory(parsedHistory));
         }
       }
 
@@ -137,8 +175,18 @@ export default function ColpWorkspace() {
     }
   }, [enableImageExtraction, hydrated]);
 
-  const archiveCurrentBatch = (reason: 'Reset All' | 'Manual Save') => {
-    if (!hasAnyRowData(rows)) return false;
+  const archiveCurrentBatch = (
+    reason: 'Reset All' | 'Manual Save'
+  ): 'empty' | 'duplicate' | 'saved' => {
+    if (!hasAnyRowData(rows)) return 'empty';
+
+    const currentSql = buildOrderedSql(rows);
+    const currentFingerprint = getBatchFingerprint(rows, currentSql);
+
+    const alreadyExists = history.some(
+      (b) => getBatchFingerprint(b.rows || [], b.sql || '') === currentFingerprint
+    );
+    if (alreadyExists) return 'duplicate';
 
     const now = new Date();
     const formattedDateTime = now.toLocaleString('en-IN', {
@@ -157,18 +205,18 @@ export default function ColpWorkspace() {
       reason,
       rowCount: rows.length,
       imageCount: countValidImageRows(rows, true),
-      sql: buildOrderedSql(rows),
+      sql: currentSql,
       rows: rows.map((r) => ({ ...r, updateSet: { ...r.updateSet } })),
     };
 
     setHistory((prev) => [newBatch, ...prev].slice(0, MAX_HISTORY_BATCHES));
-    return true;
+    return 'saved';
   };
 
   const handleResetAll = () => {
     if (
       !window.confirm(
-        'Reset the grid? Your current batch will be saved to History automatically.'
+        'Reset the grid? If there are new changes, your current batch will be saved to History automatically.'
       )
     ) {
       return;
@@ -181,9 +229,11 @@ export default function ColpWorkspace() {
   };
 
   const handleSaveCurrentBatch = () => {
-    const saved = archiveCurrentBatch('Manual Save');
-    if (!saved) {
+    const result = archiveCurrentBatch('Manual Save');
+    if (result === 'empty') {
       window.alert('The grid is empty—enter some data first before saving a batch.');
+    } else if (result === 'duplicate') {
+      window.alert('This exact batch is already saved in History—no duplicate was added.');
     }
   };
 
