@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Activity, ImageDown, Palette, Terminal } from 'lucide-react';
 import { ActiveTab, ColorCodeRow, ColpRow, HistoryBatch } from '@/types/colp';
 import { buildOrderedSql, createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
 import { Header } from '@/components/Header';
@@ -49,7 +50,6 @@ function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
   ).length;
 }
 
-// Build a stable fingerprint of SQL + all cell values (ignoring transient row IDs)
 function getBatchFingerprint(rows: ColpRow[], sql: string): string {
   const normalizedRows = rows.map((row) => {
     const sortedUpdateSet: Record<string, string> = {};
@@ -98,7 +98,6 @@ export default function ColpWorkspace() {
   const [hydrated, setHydrated] = useState(false);
   const [metadataModalMode, setMetadataModalMode] = useState<'reset' | 'save' | null>(null);
 
-  // Restore saved state on mount (and clean up any existing duplicate history entries)
   useEffect(() => {
     try {
       const savedRows = localStorage.getItem(STORAGE_KEY);
@@ -137,7 +136,6 @@ export default function ColpWorkspace() {
     }
   }, []);
 
-  // Auto-save active grid rows
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -147,7 +145,6 @@ export default function ColpWorkspace() {
     }
   }, [rows, hydrated]);
 
-  // Auto-save color code rows
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -157,7 +154,6 @@ export default function ColpWorkspace() {
     }
   }, [colorCodeRows, hydrated]);
 
-  // Auto-save history batches (trims oldest entries automatically if browser storage quota is tight)
   useEffect(() => {
     if (!hydrated) return;
     let slice = history.slice(0, MAX_HISTORY_BATCHES);
@@ -174,7 +170,6 @@ export default function ColpWorkspace() {
     }
   }, [history, hydrated]);
 
-  // Auto-save image extraction toggle
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -199,7 +194,6 @@ export default function ColpWorkspace() {
     );
 
     if (existingIdx !== -1) {
-      // Do not duplicate identical queries—merge any new ticket links & update title on existing record
       setHistory((prev) =>
         prev.map((b, idx) => {
           if (idx !== existingIdx) return b;
@@ -241,7 +235,6 @@ export default function ColpWorkspace() {
     return 'saved';
   };
 
-  // Opens mandatory Title + Ticket Links modal before resetting
   const handleResetAll = () => {
     if (!hasAnyRowData(rows)) {
       localStorage.removeItem(STORAGE_KEY);
@@ -253,7 +246,6 @@ export default function ColpWorkspace() {
     setMetadataModalMode('reset');
   };
 
-  // Opens mandatory Title + Ticket Links modal for manual batch save
   const handleSaveCurrentBatch = () => {
     if (!hasAnyRowData(rows)) {
       window.alert('The grid is empty—enter some data first before saving a batch.');
@@ -279,7 +271,7 @@ export default function ColpWorkspace() {
       const result = archiveCurrentBatch('Manual Save', title, ticketLinks);
       if (result === 'merged') {
         window.alert(
-          'These exact queries are already in History—updated its title & merged ticket links without creating a duplicate.'
+          'These exact queries are already in the Vault—updated its title & merged ticket links without creating a duplicate.'
         );
       }
     }
@@ -301,7 +293,7 @@ export default function ColpWorkspace() {
   };
 
   const handleClearHistory = () => {
-    if (!window.confirm('Delete all saved history batches permanently?')) return;
+    if (!window.confirm('Delete all saved Vault batches permanently?')) return;
     setHistory([]);
     localStorage.removeItem(HISTORY_STORAGE_KEY);
   };
@@ -311,8 +303,31 @@ export default function ColpWorkspace() {
     (r) => formatColorFileName(r.colorName) !== '' && r.imageUrl.trim() !== ''
   ).length;
 
+  // Live workspace telemetry stats
+  const telemetry = useMemo(() => {
+    let inserts = 0;
+    let updates = 0;
+    let deletes = 0;
+    const makes = new Set<string>();
+
+    for (const r of rows) {
+      if (r.action === 'INSERT') inserts++;
+      else if (r.action === 'UPDATE') updates++;
+      else if (r.action === 'DELETE') deletes++;
+      if (r.make.trim()) makes.add(r.make.trim().toUpperCase());
+    }
+
+    return {
+      inserts,
+      updates,
+      deletes,
+      totalOps: inserts + updates + deletes,
+      makes: Array.from(makes),
+    };
+  }, [rows]);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-indigo-50/40 to-sky-50/50 text-slate-900">
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 via-slate-100 to-slate-200/70 text-slate-900">
       <Header
         tab={tab}
         setTab={setTab}
@@ -323,7 +338,70 @@ export default function ColpWorkspace() {
         onResetAll={handleResetAll}
       />
 
-      <main className="mx-auto max-w-[1600px] p-5">
+      <main className="mx-auto max-w-[1600px] space-y-4 p-4 sm:p-5">
+        {/* Live Studio Telemetry Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/80 bg-white/85 px-4 py-2.5 shadow-sm backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+              <Activity className="h-3.5 w-3.5 text-indigo-600" />
+              Live Workspace
+            </span>
+
+            <span className="h-4 w-px bg-slate-300" />
+
+            <button
+              onClick={() => setTab('sql')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50"
+            >
+              <Terminal className="h-3 w-3 text-indigo-600" />
+              <span className="text-emerald-700 font-bold">{telemetry.inserts} INS</span>
+              <span className="text-slate-300">/</span>
+              <span className="text-amber-700 font-bold">{telemetry.updates} UPD</span>
+              <span className="text-slate-300">/</span>
+              <span className="text-rose-700 font-bold">{telemetry.deletes} DEL</span>
+            </button>
+
+            <button
+              onClick={() => setTab('images')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-cyan-400 hover:bg-cyan-50"
+            >
+              <ImageDown className="h-3 w-3 text-cyan-600" />
+              <span>{imageCount} Renders</span>
+            </button>
+
+            <button
+              onClick={() => setTab('color_codes')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-violet-400 hover:bg-violet-50"
+            >
+              <Palette className="h-3 w-3 text-violet-600" />
+              <span>{colorCodeCount} Swatches</span>
+            </button>
+
+            {telemetry.makes.length > 0 && (
+              <>
+                <span className="hidden h-4 w-px bg-slate-300 sm:inline-block" />
+                <div className="flex flex-wrap items-center gap-1">
+                  {telemetry.makes.map((m) => (
+                    <span
+                      key={m}
+                      className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-cyan-300"
+                    >
+                      {m}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-700">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+              Auto-Synced
+            </span>
+          </div>
+        </div>
+
         {tab === 'entry' && (
           <BulkGrid
             rows={rows}

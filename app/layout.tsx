@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "COLP Maintenance Suite",
-  description: "COLP Maintenance Suite for managing COLP data",
+  title: 'COLP Studio — SQL Forge & Render Engine',
+  description: 'High-speed automotive SQL generator, vehicle render extractor, and color swatch lab.',
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

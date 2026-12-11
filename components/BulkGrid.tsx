@@ -2,10 +2,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
+  ArrowLeftRight,
   Copy,
+  Crosshair,
   ImageDown,
+  Keyboard,
   Layers,
   Pin,
   PinOff,
@@ -35,11 +36,40 @@ interface CellCoord {
   c: number;
 }
 
+interface JumpSection {
+  id: string;
+  label: string;
+  keys: string[];
+}
+
+const JUMP_SECTIONS: JumpSection[] = [
+  {
+    id: 'core',
+    label: 'Core',
+    keys: ['action', 'table', 'make', 'model', 'year', 'trim_desc'],
+  },
+  {
+    id: 'specs',
+    label: 'Specs & Price',
+    keys: ['drive_type', 'cab_style', 'cab_style_name', 'seating_capacity', 'seating_name', 'doors', 'base_price'],
+  },
+  {
+    id: 'colors',
+    label: 'Color & Trim',
+    keys: ['color_code', 'color_description', 'color_type', 'is_default', 'limit'],
+  },
+  {
+    id: 'media',
+    label: 'Media & CDN',
+    keys: ['customCdnPath', 't1ImageUrl'],
+  },
+];
+
 const ACTION_STYLES: Record<ActionType | '', string> = {
   '': 'text-slate-400 bg-transparent',
-  INSERT: 'text-emerald-800 bg-emerald-100/85',
-  UPDATE: 'text-amber-800 bg-amber-100/85',
-  DELETE: 'text-rose-800 bg-rose-100/85',
+  INSERT: 'text-emerald-800 bg-emerald-100/90',
+  UPDATE: 'text-amber-800 bg-amber-100/90',
+  DELETE: 'text-rose-800 bg-rose-100/90',
 };
 
 const FIXED_WIDTH_COLS = new Set(['customCdnPath', 't1ImageUrl']);
@@ -64,11 +94,12 @@ export function BulkGrid({
   const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
 
+  // Horizontal scroll progress & active jump section (replaces hover edge sliders)
+  const [scrollPercent, setScrollPercent] = useState(0);
+  const [activeSection, setActiveSection] = useState<string>('core');
+
   const tableRef = useRef<HTMLTableElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
 
   const visibleCols = useMemo(() => {
     return GRID_COLS.filter((c) => {
@@ -98,6 +129,11 @@ export function BulkGrid({
     });
   }, [tableFilter, enableImageExtraction]);
 
+  const availableSections = useMemo(() => {
+    const visibleKeySet = new Set(visibleCols.map((c) => c.key));
+    return JUMP_SECTIONS.filter((sec) => sec.keys.some((k) => visibleKeySet.has(k as keyof ColpRow)));
+  }, [visibleCols]);
+
   // Auto-calculate column widths to fit full text (except CDN Path & T1 Image URL)
   const colWidths = useMemo(() => {
     const widths: Record<string, number> = {};
@@ -122,7 +158,7 @@ export function BulkGrid({
   }, [visibleCols, rows]);
 
   // Compute pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
-  const pinnedOffsets = useMemo(() => {
+  const { pinnedOffsets, totalPinnedWidth } = useMemo(() => {
     const offsets: Record<string, number> = {};
     let currentLeft = 88;
     for (const col of visibleCols) {
@@ -131,13 +167,77 @@ export function BulkGrid({
         currentLeft += colWidths[col.key] ?? col.pxWidth;
       }
     }
-    return offsets;
+    return { pinnedOffsets: offsets, totalPinnedWidth: currentLeft };
   }, [visibleCols, pinnedCols, colWidths]);
 
   const togglePinColumn = (colKey: string) => {
     setPinnedCols((prev) =>
       prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
     );
+  };
+
+  // Smoothly scroll directly to a column section (no intrusive hover arrows)
+  const jumpToSection = (section: JumpSection) => {
+    const container = scrollRef.current;
+    const table = tableRef.current;
+    if (!container || !table) return;
+
+    if (section.id === 'core') {
+      container.scrollTo({ left: 0, behavior: 'smooth' });
+      setActiveSection('core');
+      return;
+    }
+
+    for (const key of section.keys) {
+      const th = table.querySelector<HTMLElement>(`th[data-col-key="${key}"]`);
+      if (th) {
+        const targetLeft = Math.max(0, th.offsetLeft - totalPinnedWidth - 8);
+        container.scrollTo({ left: targetLeft, behavior: 'smooth' });
+        setActiveSection(section.id);
+        return;
+      }
+    }
+  };
+
+  const handleGridScroll = useCallback(() => {
+    const container = scrollRef.current;
+    const table = tableRef.current;
+    if (!container) return;
+
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    if (maxScroll <= 0) {
+      setScrollPercent(0);
+    } else {
+      setScrollPercent(Math.min(100, Math.max(0, (container.scrollLeft / maxScroll) * 100)));
+    }
+
+    if (!table) return;
+    const probeX = container.scrollLeft + totalPinnedWidth + 40;
+    let current = availableSections[0]?.id || 'core';
+    for (const sec of availableSections) {
+      const firstKey = sec.keys.find((k) => table.querySelector(`th[data-col-key="${k}"]`));
+      if (!firstKey) continue;
+      const th = table.querySelector<HTMLElement>(`th[data-col-key="${firstKey}"]`);
+      if (th && th.offsetLeft <= probeX) {
+        current = sec.id;
+      }
+    }
+    setActiveSection(current);
+  }, [availableSections, totalPinnedWidth]);
+
+  useEffect(() => {
+    handleGridScroll();
+    window.addEventListener('resize', handleGridScroll);
+    return () => window.removeEventListener('resize', handleGridScroll);
+  }, [handleGridScroll, colWidths, visibleCols.length]);
+
+  // Hold Shift + Mouse Wheel anywhere over the grid for effortless horizontal panning
+  const handleWheelPan = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.shiftKey || !scrollRef.current) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      scrollRef.current.scrollLeft += e.deltaY;
+    }
   };
 
   // Normalize selected cell rectangle
@@ -338,63 +438,6 @@ export function BulkGrid({
     return () => window.removeEventListener('paste', handleGlobalPaste);
   }, [selRange, selectedCellCount, visibleCols, applyPasteData]);
 
-  const updateScrollBounds = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 4);
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
-  }, []);
-
-  const stopAutoScroll = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-  }, []);
-
-  const startAutoScroll = useCallback(
-    (direction: 'left' | 'right') => {
-      stopAutoScroll();
-      const speed = 5;
-
-      const step = () => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.scrollLeft += direction === 'right' ? speed : -speed;
-        updateScrollBounds();
-
-        const atStart = direction === 'left' && el.scrollLeft <= 0;
-        const atEnd =
-          direction === 'right' && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
-
-        if (atStart || atEnd) {
-          stopAutoScroll();
-          return;
-        }
-        rafRef.current = requestAnimationFrame(step);
-      };
-
-      rafRef.current = requestAnimationFrame(step);
-    },
-    [stopAutoScroll, updateScrollBounds]
-  );
-
-  useEffect(() => {
-    updateScrollBounds();
-    window.addEventListener('resize', updateScrollBounds);
-    return () => {
-      window.removeEventListener('resize', updateScrollBounds);
-      stopAutoScroll();
-    };
-  }, [
-    updateScrollBounds,
-    stopAutoScroll,
-    tableFilter,
-    rows.length,
-    enableImageExtraction,
-    colWidths,
-  ]);
-
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
     if (typeof patch.base_price === 'string') {
       patch = { ...patch, base_price: formatBasePrice(patch.base_price) };
@@ -432,6 +475,11 @@ export function BulkGrid({
     setSelectedIds(selectedIds.size === rows.length ? new Set() : new Set(rows.map((r) => r.id)));
   };
 
+  const handleAddRows = (count: number) => {
+    const added = Array.from({ length: count }, () => createEmptyRow());
+    setRows((prev) => [...prev, ...added]);
+  };
+
   const handleDuplicateSelected = () => {
     const targets = selectedIds.size > 0 ? rows.filter((r) => selectedIds.has(r.id)) : rows;
     const clones = targets.map((r) => ({
@@ -442,12 +490,14 @@ export function BulkGrid({
     setRows((prev) => [...prev, ...clones]);
   };
 
+  const activeColLabel = selAnchor ? visibleCols[selAnchor.c]?.label || '' : '';
+
   return (
-    <section className="space-y-4">
-      {/* Sticky Single-Row Action Toolbar */}
-      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300/90 bg-white/95 p-3.5 shadow-md shadow-slate-200/60 backdrop-blur-md">
+    <section className="space-y-3">
+      {/* Studio Command Toolbar */}
+      <div className="sticky top-[62px] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 shadow-md shadow-slate-300/40 backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs shadow-xs">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
             <Layers className="h-3.5 w-3.5 text-indigo-600" />
             <select
               value={tableFilter}
@@ -461,15 +511,23 @@ export function BulkGrid({
           </div>
 
           <button
-            onClick={() => setRows((p) => [...p, createEmptyRow()])}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
+            onClick={() => handleAddRows(1)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
           >
             <Plus className="h-3.5 w-3.5" /> Add Row
           </button>
 
           <button
+            onClick={() => handleAddRows(5)}
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:border-indigo-300 hover:bg-indigo-100"
+            title="Append 5 empty rows at once"
+          >
+            +5
+          </button>
+
+          <button
             onClick={handleDuplicateSelected}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
           >
             <Copy className="h-3.5 w-3.5" />
             Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
@@ -484,35 +542,35 @@ export function BulkGrid({
                 setRows([createEmptyRow()]);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
           >
             <Trash2 className="h-3.5 w-3.5" />
             {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
           </button>
 
-          {/* Image Extraction Required Toggle */}
+          {/* Render Lab Columns Toggle */}
           <label
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               enableImageExtraction
-                ? 'border-indigo-400 bg-indigo-50 text-indigo-800 shadow-xs'
+                ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
                 : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
-            title="Enable CDN Path and T1 Image URL columns for image extraction"
+            title="Unlock CDN Path & T1 Image URL columns for Render Lab"
           >
             <input
               type="checkbox"
               checked={enableImageExtraction}
               onChange={(e) => setEnableImageExtraction(e.target.checked)}
-              className="rounded border-slate-400 accent-indigo-600"
+              className="rounded border-slate-400 accent-cyan-600"
             />
-            <ImageDown className="h-3.5 w-3.5" />
-            <span>Image Extraction Required</span>
+            <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
+            <span>Media Columns</span>
           </label>
 
           {pinnedCols.length > 0 && (
             <button
               onClick={() => setPinnedCols([])}
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
               title="Unpin all sticky columns"
             >
               <PinOff className="h-3.5 w-3.5" />
@@ -521,50 +579,53 @@ export function BulkGrid({
           )}
         </div>
 
-        {/* High-Contrast Live Multi-Cell Selection Indicator */}
-        {selectedCellCount > 1 && (
-          <div className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400 bg-violet-100 px-3 py-1.5 text-xs font-bold text-violet-900 shadow-xs">
-            <Sparkles className="h-3.5 w-3.5 text-violet-600" />
-            <span>{selectedCellCount} cells selected</span>
-            <span className="font-medium text-violet-700">· Ctrl+C / Ctrl+V</span>
-          </div>
-        )}
+        {/* High-Contrast Section Jump Pills (Replaces Hover Auto-Sliders) */}
+        <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
+          <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 xl:inline-flex">
+            <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
+            Jump
+          </span>
+          {availableSections.map((sec) => {
+            const isActive = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => jumpToSection(sec)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
+                  isActive
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                }`}
+              >
+                {sec.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Spreadsheet Grid Wrapper with Darker Borders & Edge-Hover Auto-Scroll */}
-      <div className="relative overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
-        {canScrollLeft && (
+      {/* Main Studio Grid Card */}
+      <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
+        {/* Live Horizontal Scroll Progress Rail */}
+        <div className="h-1 w-full bg-slate-200">
           <div
-            onMouseEnter={() => startAutoScroll('left')}
-            onMouseLeave={stopAutoScroll}
-            title="Hover to scroll left"
-            className="absolute bottom-0 left-0 top-0 z-20 flex w-9 cursor-w-resize items-center justify-center bg-gradient-to-r from-slate-900/20 to-transparent transition-opacity hover:from-indigo-600/30"
-          >
-            <div className="rounded-full border border-slate-300 bg-white/95 p-1 text-slate-800 shadow-md">
-              <ChevronLeft className="h-4 w-4" />
-            </div>
-          </div>
-        )}
+            style={{ width: `${Math.max(12, scrollPercent)}%` }}
+            className="h-full bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-400 transition-all duration-100"
+          />
+        </div>
 
-        {canScrollRight && (
-          <div
-            onMouseEnter={() => startAutoScroll('right')}
-            onMouseLeave={stopAutoScroll}
-            title="Hover to scroll right"
-            className="absolute bottom-0 right-0 top-0 z-20 flex w-9 cursor-e-resize items-center justify-center bg-gradient-to-l from-slate-900/20 to-transparent transition-opacity hover:from-indigo-600/30"
-          >
-            <div className="rounded-full border border-slate-300 bg-white/95 p-1 text-slate-800 shadow-md">
-              <ChevronRight className="h-4 w-4" />
-            </div>
-          </div>
-        )}
-
+        {/* Scrollable Grid Canvas with Subtle Dot-Grid Background */}
         <div
           ref={scrollRef}
-          onScroll={updateScrollBounds}
-          className="overflow-auto min-h-[460px] max-h-[68vh]"
+          onScroll={handleGridScroll}
+          onWheel={handleWheelPan}
+          className="studio-dot-grid overflow-auto min-h-[400px] max-h-[62vh]"
         >
-          <table ref={tableRef} className="w-max min-w-full border-collapse text-sm select-none">
+          <table
+            ref={tableRef}
+            className="w-max min-w-full border-collapse bg-white text-sm select-none shadow-xs"
+          >
             <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100">
               <tr>
                 <th
@@ -590,6 +651,7 @@ export function BulkGrid({
                   return (
                     <th
                       key={col.key}
+                      data-col-key={col.key}
                       style={{
                         minWidth: w,
                         width: w,
@@ -597,7 +659,7 @@ export function BulkGrid({
                       }}
                       className={`border-b-2 border-r border-slate-600 px-3 py-3 text-left whitespace-nowrap ${
                         isPinned
-                          ? 'sticky top-0 z-40 bg-indigo-950 text-indigo-100 shadow-[3px_0_8px_-2px_rgba(0,0,0,0.45)]'
+                          ? 'sticky top-0 z-40 bg-indigo-950 text-cyan-200 shadow-[3px_0_8px_-2px_rgba(0,0,0,0.45)]'
                           : ''
                       }`}
                     >
@@ -609,7 +671,7 @@ export function BulkGrid({
                           title={isPinned ? 'Unpin column' : 'Pin column to left'}
                           className={`rounded p-1 transition ${
                             isPinned
-                              ? 'bg-indigo-500/30 text-indigo-200 hover:bg-indigo-500/45'
+                              ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
                               : 'text-slate-400 hover:bg-slate-700 hover:text-white'
                           }`}
                         >
@@ -621,17 +683,17 @@ export function BulkGrid({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-300">
+            <tbody className="divide-y divide-slate-300 border-b-2 border-slate-300">
               {rows.map((row, rIdx) => {
                 const isRowChecked = selectedIds.has(row.id);
                 const isEven = rIdx % 2 === 1;
                 const rowBaseBg = isRowChecked
                   ? 'bg-sky-50'
                   : isEven
-                  ? 'bg-slate-100/65 hover:bg-indigo-50/40'
-                  : 'bg-white hover:bg-indigo-50/40';
+                  ? 'bg-slate-100/70 hover:bg-indigo-50/45'
+                  : 'bg-white hover:bg-indigo-50/45';
                 const stickyBaseBg = isRowChecked
-                  ? 'bg-sky-100/90'
+                  ? 'bg-sky-100'
                   : isEven
                   ? 'bg-slate-100'
                   : 'bg-white';
@@ -654,7 +716,7 @@ export function BulkGrid({
                       </td>
                       <td
                         style={{ left: 44 }}
-                        className={`sticky z-10 border-r border-slate-300 p-2 text-center font-mono text-xs font-semibold text-slate-500 ${stickyBaseBg}`}
+                        className={`sticky z-10 border-r border-slate-300 p-2 text-center font-mono text-xs font-bold text-slate-500 ${stickyBaseBg}`}
                       >
                         {rIdx + 1}
                       </td>
@@ -665,17 +727,13 @@ export function BulkGrid({
                         const cellSelected = isCellSelected(rIdx, cIdx);
                         const anchor = isAnchorCell(rIdx, cIdx);
 
-                        // Distinct high-contrast colors:
-                        // - Multi-cell Shift/Drag selection: rich Violet
-                        // - Single active cell: crisp Indigo
-                        // - Pinned column: subtle solid background
                         let cellHighlight = '';
                         if (cellSelected && selectedCellCount > 1) {
                           cellHighlight = anchor
-                            ? 'bg-violet-300/80 ring-2 ring-inset ring-violet-700 text-violet-950 font-semibold'
+                            ? 'bg-violet-300/85 ring-2 ring-inset ring-violet-700 text-violet-950 font-semibold'
                             : 'bg-violet-200/85 ring-1 ring-inset ring-violet-500 text-violet-950 font-medium';
                         } else if (cellSelected) {
-                          cellHighlight = 'bg-indigo-100/85 ring-2 ring-inset ring-indigo-600';
+                          cellHighlight = 'bg-indigo-100/90 ring-2 ring-inset ring-indigo-600';
                         } else if (isPinned) {
                           cellHighlight = stickyBaseBg;
                         }
@@ -843,6 +901,65 @@ export function BulkGrid({
               })}
             </tbody>
           </table>
+
+          {/* Quick-Add Strip so Empty Canvas Feels Intentional & Interactive */}
+          <div className="sticky left-0 flex items-center gap-2 p-3">
+            <button
+              type="button"
+              onClick={() => handleAddRows(1)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-400 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700"
+            >
+              <Plus className="h-3.5 w-3.5" /> New Row
+            </button>
+            <span className="text-[11px] font-medium text-slate-500">
+              or click any cell and press{' '}
+              <kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 shadow-2xs">
+                Ctrl + V
+              </kbd>{' '}
+              to paste directly from Excel / Google Sheets
+            </span>
+          </div>
+        </div>
+
+        {/* Studio Bottom Status & Shortcuts Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-slate-300 bg-slate-900 px-4 py-2 text-[11px] text-slate-300">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-cyan-300">
+              <Crosshair className="h-3.5 w-3.5" />
+              {selAnchor
+                ? `R${selAnchor.r + 1} · C${selAnchor.c + 1} (${activeColLabel})`
+                : 'Click any cell to focus'}
+            </span>
+
+            {selectedCellCount > 1 && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-violet-400/50 bg-violet-500/20 px-2 py-0.5 font-bold text-violet-200">
+                <Sparkles className="h-3 w-3" />
+                {selectedCellCount} cells selected
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Keyboard className="h-3.5 w-3.5 text-slate-500" />
+              <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                Shift + Scroll
+              </kbd>
+              Pan Grid
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                Shift + Click
+              </kbd>
+              Multi-Select
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                Ctrl + C / V
+              </kbd>
+              Copy / Fill
+            </span>
+          </div>
         </div>
       </div>
     </section>
