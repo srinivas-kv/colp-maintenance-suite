@@ -43,6 +43,8 @@ const ACTION_STYLES: Record<ActionType | '', string> = {
   DELETE: 'text-rose-700 bg-rose-50/70',
 };
 
+const FIXED_WIDTH_COLS = new Set(['customCdnPath', 't1ImageUrl']);
+
 export function BulkGrid({
   rows,
   setRows,
@@ -98,18 +100,41 @@ export function BulkGrid({
     });
   }, [tableFilter, enableImageExtraction]);
 
-  // Compute pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
+  // Auto-calculate column widths to fit full text (except CDN Path & T1 Image URL)
+  const colWidths = useMemo(() => {
+    const widths: Record<string, number> = {};
+    for (const col of visibleCols) {
+      if (FIXED_WIDTH_COLS.has(col.key)) {
+        widths[col.key] = col.pxWidth;
+        continue;
+      }
+
+      const headerWidth = Math.ceil(col.label.length * 8.5 + 56);
+      let maxContentLen = 0;
+
+      for (const row of rows) {
+        const len = String(row[col.key] ?? '').length;
+        if (len > maxContentLen) maxContentLen = len;
+      }
+
+      const contentWidth = Math.ceil(maxContentLen * 8.5 + 38);
+      widths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
+    }
+    return widths;
+  }, [visibleCols, rows]);
+
+  // Compute pixel left offsets for pinned columns using dynamic widths (Checkbox 44px + Row# 44px = 88px base)
   const pinnedOffsets = useMemo(() => {
     const offsets: Record<string, number> = {};
     let currentLeft = 88;
     for (const col of visibleCols) {
       if (pinnedCols.includes(col.key)) {
         offsets[col.key] = currentLeft;
-        currentLeft += col.pxWidth;
+        currentLeft += colWidths[col.key] ?? col.pxWidth;
       }
     }
     return offsets;
-  }, [visibleCols, pinnedCols]);
+  }, [visibleCols, pinnedCols, colWidths]);
 
   const togglePinColumn = (colKey: string) => {
     setPinnedCols((prev) =>
@@ -312,7 +337,7 @@ export function BulkGrid({
       window.removeEventListener('resize', updateScrollBounds);
       stopAutoScroll();
     };
-  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length, enableImageExtraction]);
+  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length, enableImageExtraction, colWidths]);
 
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -568,11 +593,11 @@ export function BulkGrid({
           className="overflow-auto min-h-[460px] max-h-[68vh]"
         >
           <table className="w-max min-w-full border-collapse text-sm select-none">
-            <thead className="sticky top-0 z-10 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
+            <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
               <tr>
                 <th
                   style={{ left: 0 }}
-                  className="sticky z-20 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                  className="sticky top-0 z-40 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
                 >
                   <input
                     type="checkbox"
@@ -583,18 +608,25 @@ export function BulkGrid({
                 </th>
                 <th
                   style={{ left: 44 }}
-                  className="sticky z-20 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                  className="sticky top-0 z-40 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
                 >
                   #
                 </th>
                 {visibleCols.map((col) => {
                   const isPinned = pinnedCols.includes(col.key);
+                  const w = colWidths[col.key] ?? col.pxWidth;
                   return (
                     <th
                       key={col.key}
-                      style={isPinned ? { left: pinnedOffsets[col.key] } : undefined}
-                      className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${col.width} ${
-                        isPinned ? 'sticky z-20 bg-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.4)]' : ''
+                      style={{
+                        minWidth: w,
+                        width: w,
+                        ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
+                      }}
+                      className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${
+                        isPinned
+                          ? 'sticky top-0 z-40 bg-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.4)]'
+                          : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -646,6 +678,7 @@ export function BulkGrid({
                       {visibleCols.map((col, cIdx) => {
                         const val = String(row[col.key] ?? '');
                         const isPinned = pinnedCols.includes(col.key);
+                        const w = colWidths[col.key] ?? col.pxWidth;
                         const cellSelected = isCellSelected(rIdx, cIdx);
                         const cellBg = cellSelected
                           ? 'bg-blue-100/70 ring-1 ring-inset ring-blue-500'
@@ -658,7 +691,11 @@ export function BulkGrid({
                         return (
                           <td
                             key={col.key}
-                            style={isPinned ? { left: pinnedOffsets[col.key] } : undefined}
+                            style={{
+                              minWidth: w,
+                              width: w,
+                              ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
+                            }}
                             onMouseDown={(e) => {
                               if (e.shiftKey && selAnchor) {
                                 setSelFocus({ r: rIdx, c: cIdx });
@@ -673,7 +710,7 @@ export function BulkGrid({
                                 setSelFocus({ r: rIdx, c: cIdx });
                               }
                             }}
-                            className={`border-r border-slate-200 p-0 ${col.width} ${cellBg} ${
+                            className={`border-r border-slate-200 p-0 ${cellBg} ${
                               isPinned
                                 ? 'sticky z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]'
                                 : ''
