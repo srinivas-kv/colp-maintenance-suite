@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  ImageDown,
   Layers,
+  Pin,
+  PinOff,
   Plus,
   Sparkles,
   Trash2,
@@ -24,6 +27,13 @@ import { createEmptyRow, getNextRowId } from '@/lib/colp-engine';
 interface BulkGridProps {
   rows: ColpRow[];
   setRows: React.Dispatch<React.SetStateAction<ColpRow[]>>;
+  enableImageExtraction: boolean;
+  setEnableImageExtraction: React.Dispatch<React.SetStateAction<boolean>>;
+}
+
+interface CellCoord {
+  r: number;
+  c: number;
 }
 
 const ACTION_STYLES: Record<ActionType | '', string> = {
@@ -33,7 +43,12 @@ const ACTION_STYLES: Record<ActionType | '', string> = {
   DELETE: 'text-rose-700 bg-rose-50/70',
 };
 
-export function BulkGrid({ rows, setRows }: BulkGridProps) {
+export function BulkGrid({
+  rows,
+  setRows,
+  enableImageExtraction,
+  setEnableImageExtraction,
+}: BulkGridProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [tableFilter, setTableFilter] = useState<'ALL' | TableName>('ALL');
   const [bulkCol, setBulkCol] = useState<string>('color_code');
@@ -42,27 +57,212 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
   const [showColorModal, setShowColorModal] = useState(false);
   const [colorPasteText, setColorPasteText] = useState('');
 
+  // Sticky / Pinned columns state
+  const [pinnedCols, setPinnedCols] = useState<string[]>([]);
+
+  // Excel-style multi-cell selection state
+  const [selAnchor, setSelAnchor] = useState<CellCoord | null>(null);
+  const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
+  const [isDraggingSel, setIsDraggingSel] = useState(false);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const visibleCols = GRID_COLS.filter((c) => {
-    if (tableFilter === 'fca_ore_color_lookup') {
-      return !['cab_style_name', 'seating_capacity', 'seating_name', 'doors', 'base_price'].includes(c.key);
+  const visibleCols = useMemo(() => {
+    return GRID_COLS.filter((c) => {
+      if (!enableImageExtraction && (c.key === 'customCdnPath' || c.key === 't1ImageUrl')) {
+        return false;
+      }
+      if (tableFilter === 'fca_ore_color_lookup') {
+        return ![
+          'cab_style_name',
+          'seating_capacity',
+          'seating_name',
+          'doors',
+          'base_price',
+        ].includes(c.key);
+      }
+      if (tableFilter === 'fca_ore_drivetype_lookup') {
+        return ![
+          'color_code',
+          'color_description',
+          'color_type',
+          'is_default',
+          't1ImageUrl',
+          'customCdnPath',
+        ].includes(c.key);
+      }
+      return true;
+    });
+  }, [tableFilter, enableImageExtraction]);
+
+  // Compute pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
+  const pinnedOffsets = useMemo(() => {
+    const offsets: Record<string, number> = {};
+    let currentLeft = 88;
+    for (const col of visibleCols) {
+      if (pinnedCols.includes(col.key)) {
+        offsets[col.key] = currentLeft;
+        currentLeft += col.pxWidth;
+      }
     }
-    if (tableFilter === 'fca_ore_drivetype_lookup') {
-      return ![
-        'color_code',
-        'color_description',
-        'color_type',
-        'is_default',
-        't1ImageUrl',
-        'customCdnPath',
-      ].includes(c.key);
+    return offsets;
+  }, [visibleCols, pinnedCols]);
+
+  const togglePinColumn = (colKey: string) => {
+    setPinnedCols((prev) =>
+      prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
+    );
+  };
+
+  // Normalize selected cell rectangle
+  const selRange = useMemo(() => {
+    if (!selAnchor || !selFocus) return null;
+    return {
+      minR: Math.min(selAnchor.r, selFocus.r),
+      maxR: Math.max(selAnchor.r, selFocus.r),
+      minC: Math.min(selAnchor.c, selFocus.c),
+      maxC: Math.max(selAnchor.c, selFocus.c),
+    };
+  }, [selAnchor, selFocus]);
+
+  const isCellSelected = (r: number, c: number) => {
+    if (!selRange) return false;
+    return r >= selRange.minR && r <= selRange.maxR && c >= selRange.minC && c <= selRange.maxC;
+  };
+
+  const selectedCellCount = selRange
+    ? (selRange.maxR - selRange.minR + 1) * (selRange.maxC - selRange.minC + 1)
+    : 0;
+
+  useEffect(() => {
+    const handleMouseUp = () => setIsDraggingSel(false);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => window.removeEventListener('mouseup', handleMouseUp);
+  }, []);
+
+  // Helper to write a value safely to a row/col
+  const assignCellValue = (updated: ColpRow, key: keyof ColpRow, clean: string) => {
+    if (key === 'action') {
+      const upper = clean.toUpperCase();
+      if (upper === '' || upper === 'INSERT' || upper === 'UPDATE' || upper === 'DELETE') {
+        updated.action = upper as ActionType | '';
+      }
+    } else if (key === 'table') {
+      if (
+        clean === '' ||
+        clean === 'fca_ore_color_lookup' ||
+        clean === 'fca_ore_drivetype_lookup'
+      ) {
+        updated.table = clean as TableName | '';
+      }
+    } else if (key !== 'updateSet' && key !== 'id') {
+      (updated as unknown as Record<string, unknown>)[key] = clean;
     }
-    return true;
-  });
+  };
+
+  // Global Ctrl+C for copying 1 or multiple selected cells
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
+      if (!selRange) return;
+
+      const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+      const isTextHighlighted =
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+        active.selectionStart !== null &&
+        active.selectionEnd !== null &&
+        active.selectionStart !== active.selectionEnd;
+
+      // If user highlighted partial text inside a single input, let browser copy that text
+      if (selectedCellCount === 1 && isTextHighlighted) return;
+
+      e.preventDefault();
+      const lines: string[] = [];
+      for (let r = selRange.minR; r <= selRange.maxR; r++) {
+        const row = rows[r];
+        if (!row) continue;
+        const vals: string[] = [];
+        for (let c = selRange.minC; c <= selRange.maxC; c++) {
+          const col = visibleCols[c];
+          if (!col) continue;
+          vals.push(String(row[col.key] ?? ''));
+        }
+        lines.push(vals.join('\t'));
+      }
+      navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selRange, selectedCellCount, rows, visibleCols]);
+
+  const applyPasteData = useCallback(
+    (raw: string, startRowIdx: number, startColIdx: number) => {
+      const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const lines = normalized.split('\n');
+      if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+
+      const isSingleValue = lines.length === 1 && !lines[0].includes('\t');
+
+      // If a single value is pasted while multiple cells are selected, fill ALL selected cells
+      if (isSingleValue && selRange && selectedCellCount > 1) {
+        const clean = lines[0].trim();
+        setRows((prev) => {
+          const next = [...prev];
+          for (let r = selRange.minR; r <= selRange.maxR; r++) {
+            if (!next[r]) continue;
+            const updated = { ...next[r] };
+            for (let c = selRange.minC; c <= selRange.maxC; c++) {
+              const colDef = visibleCols[c];
+              if (!colDef) continue;
+              assignCellValue(updated, colDef.key, clean);
+            }
+            next[r] = updated;
+          }
+          return next;
+        });
+        return;
+      }
+
+      // Multi-cell TSV paste starting at target cell
+      setRows((prev) => {
+        const next = [...prev];
+        lines.forEach((line, rOffset) => {
+          const targetIdx = startRowIdx + rOffset;
+          if (targetIdx >= next.length) {
+            next.push(createEmptyRow());
+          }
+          const cells = line.split('\t');
+          const updated = { ...next[targetIdx] };
+          cells.forEach((cellVal, cOffset) => {
+            const colDef = visibleCols[startColIdx + cOffset];
+            if (!colDef) return;
+            assignCellValue(updated, colDef.key, cellVal.trim());
+          });
+          next[targetIdx] = updated;
+        });
+        return next;
+      });
+    },
+    [selRange, selectedCellCount, visibleCols, setRows]
+  );
+
+  const handleCellPaste = (e: React.ClipboardEvent, startRowIdx: number, startColIdx: number) => {
+    const raw = e.clipboardData.getData('text/plain');
+    const isMultiLineOrTab = raw.includes('\t') || raw.includes('\n');
+
+    // Intercept if pasting multi-cell data OR pasting into a multi-cell selection
+    if (!isMultiLineOrTab && selectedCellCount <= 1) return;
+
+    e.preventDefault();
+    const targetR = selRange && selectedCellCount > 1 ? selRange.minR : startRowIdx;
+    const targetC = selRange && selectedCellCount > 1 ? selRange.minC : startColIdx;
+    applyPasteData(raw, targetR, targetC);
+  };
 
   const updateScrollBounds = useCallback(() => {
     const el = scrollRef.current;
@@ -112,7 +312,7 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
       window.removeEventListener('resize', updateScrollBounds);
       stopAutoScroll();
     };
-  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length]);
+  }, [updateScrollBounds, stopAutoScroll, tableFilter, rows.length, enableImageExtraction]);
 
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -133,57 +333,6 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
         return { ...r, updateSet: next };
       })
     );
-  };
-
-  const handleCellPaste = (e: React.ClipboardEvent, startRowIdx: number, startColIdx: number) => {
-    const raw = e.clipboardData.getData('text/plain');
-    if (!raw.includes('\t') && !raw.includes('\n')) return;
-
-    e.preventDefault();
-    const lines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-    if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-
-    setRows((prev) => {
-      const next = [...prev];
-
-      lines.forEach((line, rOffset) => {
-        const targetIdx = startRowIdx + rOffset;
-        if (targetIdx >= next.length) {
-          next.push(createEmptyRow());
-        }
-
-        const cells = line.split('\t');
-        const updated = { ...next[targetIdx] };
-
-        cells.forEach((cellVal, cOffset) => {
-          const colDef = visibleCols[startColIdx + cOffset];
-          if (!colDef) return;
-          const clean = cellVal.trim();
-          const key = colDef.key;
-
-          if (key === 'action') {
-            const upper = clean.toUpperCase();
-            if (upper === '' || upper === 'INSERT' || upper === 'UPDATE' || upper === 'DELETE') {
-              updated.action = upper as ActionType | '';
-            }
-          } else if (key === 'table') {
-            if (
-              clean === '' ||
-              clean === 'fca_ore_color_lookup' ||
-              clean === 'fca_ore_drivetype_lookup'
-            ) {
-              updated.table = clean as TableName | '';
-            }
-          } else if (key !== 'updateSet' && key !== 'id') {
-            (updated as Record<string, unknown>)[key] = clean;
-          }
-        });
-
-        next[targetIdx] = updated;
-      });
-
-      return next;
-    });
   };
 
   const toggleSelect = (id: string) => {
@@ -235,7 +384,9 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
     for (const colorLine of lines) {
       const parts = colorLine.includes('\t') ? colorLine.split('\t') : colorLine.split(',');
-      const [code = '', desc = '', type = '', isDef = '', imgUrl = '', cdnPath = ''] = parts.map((p) => p.trim());
+      const [code = '', desc = '', type = '', isDef = '', imgUrl = '', cdnPath = ''] = parts.map(
+        (p) => p.trim()
+      );
 
       for (const base of baseRows) {
         expanded.push({
@@ -260,8 +411,8 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
 
   return (
     <section className="space-y-4">
-      {/* Action & Bulk Fill Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+      {/* Sticky Action, Image Toggle & Bulk Fill Toolbar */}
+      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
             <Layers className="h-3.5 w-3.5 text-slate-500" />
@@ -312,6 +463,36 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
             <Trash2 className="h-3.5 w-3.5" />
             {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
           </button>
+
+          {/* Image Extraction Required Toggle */}
+          <label
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              enableImageExtraction
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }`}
+            title="Enable CDN Path and T1 Image URL columns for image extraction"
+          >
+            <input
+              type="checkbox"
+              checked={enableImageExtraction}
+              onChange={(e) => setEnableImageExtraction(e.target.checked)}
+              className="rounded border-slate-300 text-blue-600"
+            />
+            <ImageDown className="h-3.5 w-3.5" />
+            <span>Image Extraction Required</span>
+          </label>
+
+          {pinnedCols.length > 0 && (
+            <button
+              onClick={() => setPinnedCols([])}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100"
+              title="Unpin all sticky columns"
+            >
+              <PinOff className="h-3.5 w-3.5" />
+              Unpin ({pinnedCols.length})
+            </button>
+          )}
         </div>
 
         {/* Bulk Fill Controls */}
@@ -332,8 +513,10 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
             onChange={(e) => setBulkCol(e.target.value)}
             className="rounded-md border border-slate-200 bg-white px-2 py-1 font-medium outline-none"
           >
-            {GRID_COLS.map((c) => (
-              <option key={c.key} value={c.key}>{c.label}</option>
+            {visibleCols.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
             ))}
           </select>
           <input
@@ -384,10 +567,13 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
           onScroll={updateScrollBounds}
           className="overflow-auto min-h-[460px] max-h-[68vh]"
         >
-          <table className="w-max min-w-full border-collapse text-sm">
+          <table className="w-max min-w-full border-collapse text-sm select-none">
             <thead className="sticky top-0 z-10 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
               <tr>
-                <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">
+                <th
+                  style={{ left: 0 }}
+                  className="sticky z-20 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                >
                   <input
                     type="checkbox"
                     checked={rows.length > 0 && selectedIds.size === rows.length}
@@ -395,154 +581,237 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
                     className="rounded border-slate-500"
                   />
                 </th>
-                <th className="border-b border-r border-slate-700 p-3 min-w-[44px] text-center">#</th>
-                {visibleCols.map((col) => (
-                  <th
-                    key={col.key}
-                    className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${col.width}`}
-                  >
-                    {col.label}
-                  </th>
-                ))}
+                <th
+                  style={{ left: 44 }}
+                  className="sticky z-20 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                >
+                  #
+                </th>
+                {visibleCols.map((col) => {
+                  const isPinned = pinnedCols.includes(col.key);
+                  return (
+                    <th
+                      key={col.key}
+                      style={isPinned ? { left: pinnedOffsets[col.key] } : undefined}
+                      className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${col.width} ${
+                        isPinned ? 'sticky z-20 bg-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.4)]' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{col.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => togglePinColumn(col.key)}
+                          title={isPinned ? 'Unpin column' : 'Pin column to left'}
+                          className={`rounded p-1 transition ${
+                            isPinned
+                              ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+                              : 'text-slate-400 hover:bg-slate-700 hover:text-white'
+                          }`}
+                        >
+                          <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {rows.map((row, rIdx) => (
-                <React.Fragment key={row.id}>
-                  <tr className={selectedIds.has(row.id) ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}>
-                    <td className="border-r border-slate-200 p-2 text-center">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(row.id)}
-                        onChange={() => toggleSelect(row.id)}
-                      />
-                    </td>
-                    <td className="border-r border-slate-200 p-2 text-center font-mono text-xs text-slate-400">
-                      {rIdx + 1}
-                    </td>
-                    {visibleCols.map((col, cIdx) => {
-                      const val = String(row[col.key] ?? '');
-                      return (
-                        <td key={col.key} className={`border-r border-slate-200 p-0 ${col.width}`}>
-                          {col.key === 'action' ? (
-                            <select
-                              value={row.action}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { action: e.target.value as ActionType | '' })}
-                              className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
-                            >
-                              <option value=""></option>
-                              <option value="INSERT">INSERT</option>
-                              <option value="UPDATE">UPDATE</option>
-                              <option value="DELETE">DELETE</option>
-                            </select>
-                          ) : col.key === 'table' ? (
-                            <select
-                              value={row.table}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { table: e.target.value as TableName | '' })}
-                              className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
-                            >
-                              <option value=""></option>
-                              <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
-                              <option value="fca_ore_drivetype_lookup">fca_ore_drivetype_lookup</option>
-                            </select>
-                          ) : col.key === 'make' ? (
-                            <select
-                              value={row.make}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { make: e.target.value })}
-                              className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
-                            >
-                              <option value=""></option>
-                              {MAKES.map((m) => (
-                                <option key={m} value={m}>{m}</option>
-                              ))}
-                            </select>
-                          ) : col.key === 'color_type' ? (
-                            <select
-                              value={row.color_type}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
-                              className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
-                            >
-                              <option value=""></option>
-                              <option value="M">M</option>
-                              <option value="D">D</option>
-                              <option value="L">L</option>
-                            </select>
-                          ) : col.key === 'is_default' ? (
-                            <select
-                              value={row.is_default}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
-                              className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
-                            >
-                              <option value=""></option>
-                              <option value="Y">Y</option>
-                              <option value="N">N</option>
-                            </select>
-                          ) : (
-                            <input
-                              value={val}
-                              onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
-                              onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
-                              className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50"
-                            />
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-
-                  {row.action === 'UPDATE' && (
-                    <tr className="bg-amber-50/80">
-                      <td colSpan={visibleCols.length + 2} className="border-b border-amber-200 px-4 py-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
-                          <select
-                            defaultValue=""
-                            disabled={!row.table}
-                            onChange={(e) => {
-                              if (e.target.value) updateSetField(row.id, e.target.value, '');
-                              e.target.value = '';
-                            }}
-                            className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium disabled:opacity-50"
-                          >
-                            <option value="">
-                              {row.table ? '+ Add SET Column' : 'Select a Table first'}
-                            </option>
-                            {row.table &&
-                              TABLE_COLUMNS[row.table].map((c) => (
-                                <option key={c} value={c}>{c}</option>
-                              ))}
-                          </select>
-                          {Object.entries(row.updateSet).map(([col, v]) => (
-                            <span
-                              key={col}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 shadow-xs"
-                            >
-                              <strong className="font-mono text-amber-900">{col} =</strong>
-                              <input
-                                value={v}
-                                onChange={(e) => updateSetField(row.id, col, e.target.value)}
-                                placeholder="New value"
-                                className="w-28 border-b border-slate-300 px-1 outline-none focus:border-amber-600"
-                              />
-                              <button
-                                onClick={() => removeSetField(row.id, col)}
-                                className="font-bold text-rose-500 hover:text-rose-700"
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
-                        </div>
+              {rows.map((row, rIdx) => {
+                const isRowChecked = selectedIds.has(row.id);
+                return (
+                  <React.Fragment key={row.id}>
+                    <tr className={isRowChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}>
+                      <td
+                        style={{ left: 0 }}
+                        className={`sticky z-10 border-r border-slate-200 p-2 text-center ${
+                          isRowChecked ? 'bg-blue-50' : 'bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isRowChecked}
+                          onChange={() => toggleSelect(row.id)}
+                        />
                       </td>
+                      <td
+                        style={{ left: 44 }}
+                        className={`sticky z-10 border-r border-slate-200 p-2 text-center font-mono text-xs text-slate-400 ${
+                          isRowChecked ? 'bg-blue-50' : 'bg-white'
+                        }`}
+                      >
+                        {rIdx + 1}
+                      </td>
+                      {visibleCols.map((col, cIdx) => {
+                        const val = String(row[col.key] ?? '');
+                        const isPinned = pinnedCols.includes(col.key);
+                        const cellSelected = isCellSelected(rIdx, cIdx);
+                        const cellBg = cellSelected
+                          ? 'bg-blue-100/70 ring-1 ring-inset ring-blue-500'
+                          : isPinned
+                          ? isRowChecked
+                            ? 'bg-blue-50'
+                            : 'bg-white'
+                          : '';
+
+                        return (
+                          <td
+                            key={col.key}
+                            style={isPinned ? { left: pinnedOffsets[col.key] } : undefined}
+                            onMouseDown={(e) => {
+                              if (e.shiftKey && selAnchor) {
+                                setSelFocus({ r: rIdx, c: cIdx });
+                              } else {
+                                setSelAnchor({ r: rIdx, c: cIdx });
+                                setSelFocus({ r: rIdx, c: cIdx });
+                                setIsDraggingSel(true);
+                              }
+                            }}
+                            onMouseEnter={() => {
+                              if (isDraggingSel) {
+                                setSelFocus({ r: rIdx, c: cIdx });
+                              }
+                            }}
+                            className={`border-r border-slate-200 p-0 ${col.width} ${cellBg} ${
+                              isPinned
+                                ? 'sticky z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]'
+                                : ''
+                            }`}
+                          >
+                            {col.key === 'action' ? (
+                              <select
+                                value={row.action}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) =>
+                                  updateRow(row.id, { action: e.target.value as ActionType | '' })
+                                }
+                                className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
+                              >
+                                <option value=""></option>
+                                <option value="INSERT">INSERT</option>
+                                <option value="UPDATE">UPDATE</option>
+                                <option value="DELETE">DELETE</option>
+                              </select>
+                            ) : col.key === 'table' ? (
+                              <select
+                                value={row.table}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) =>
+                                  updateRow(row.id, { table: e.target.value as TableName | '' })
+                                }
+                                className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
+                              >
+                                <option value=""></option>
+                                <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
+                                <option value="fca_ore_drivetype_lookup">
+                                  fca_ore_drivetype_lookup
+                                </option>
+                              </select>
+                            ) : col.key === 'make' ? (
+                              <select
+                                value={row.make}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) => updateRow(row.id, { make: e.target.value })}
+                                className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
+                              >
+                                <option value=""></option>
+                                {MAKES.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : col.key === 'color_type' ? (
+                              <select
+                                value={row.color_type}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
+                                className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                              >
+                                <option value=""></option>
+                                <option value="M">M</option>
+                                <option value="D">D</option>
+                                <option value="L">L</option>
+                              </select>
+                            ) : col.key === 'is_default' ? (
+                              <select
+                                value={row.is_default}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
+                                className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                              >
+                                <option value=""></option>
+                                <option value="Y">Y</option>
+                                <option value="N">N</option>
+                              </select>
+                            ) : (
+                              <input
+                                value={val}
+                                onPaste={(e) => handleCellPaste(e, rIdx, cIdx)}
+                                onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
+                                className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50 select-text"
+                              />
+                            )}
+                          </td>
+                        );
+                      })}
                     </tr>
-                  )}
-                </React.Fragment>
-              ))}
+
+                    {row.action === 'UPDATE' && (
+                      <tr className="bg-amber-50/80">
+                        <td
+                          colSpan={visibleCols.length + 2}
+                          className="border-b border-amber-200 px-4 py-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
+                            <select
+                              defaultValue=""
+                              disabled={!row.table}
+                              onChange={(e) => {
+                                if (e.target.value) updateSetField(row.id, e.target.value, '');
+                                e.target.value = '';
+                              }}
+                              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium disabled:opacity-50"
+                            >
+                              <option value="">
+                                {row.table ? '+ Add SET Column' : 'Select a Table first'}
+                              </option>
+                              {row.table &&
+                                TABLE_COLUMNS[row.table].map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                            </select>
+                            {Object.entries(row.updateSet).map(([col, v]) => (
+                              <span
+                                key={col}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 shadow-xs"
+                              >
+                                <strong className="font-mono text-amber-900">{col} =</strong>
+                                <input
+                                  value={v}
+                                  onChange={(e) => updateSetField(row.id, col, e.target.value)}
+                                  placeholder="New value"
+                                  className="w-28 border-b border-slate-300 px-1 outline-none focus:border-amber-600"
+                                />
+                                <button
+                                  onClick={() => removeSetField(row.id, col)}
+                                  className="font-bold text-rose-500 hover:text-rose-700"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -553,11 +822,14 @@ export function BulkGrid({ rows, setRows }: BulkGridProps) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-6 shadow-xl">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Multiply Selected Vehicles with Colors</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                Multiply Selected Vehicles with Colors
+              </h2>
               <p className="mt-1 text-xs text-slate-500">
                 Paste one color per line from Google Sheets or Excel (Tab or Comma separated):{' '}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
-                  ColorCode [TAB] ColorDescription [TAB] ColorType [TAB] IsDefault [TAB] T1ImageUrl [TAB] CDNPath
+                  ColorCode [TAB] ColorDescription [TAB] ColorType [TAB] IsDefault [TAB] T1ImageUrl
+                  [TAB] CDNPath
                 </code>
               </p>
             </div>

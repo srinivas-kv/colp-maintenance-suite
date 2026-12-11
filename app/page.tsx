@@ -11,6 +11,7 @@ import { HistoryViewer } from '@/components/HistoryViewer';
 
 const STORAGE_KEY = 'colp_maintenance_rows_v1';
 const HISTORY_STORAGE_KEY = 'colp_maintenance_history_v1';
+const IMAGE_TOGGLE_KEY = 'colp_image_extraction_enabled_v1';
 const MAX_HISTORY_BATCHES = 30;
 
 function hasAnyRowData(rows: ColpRow[]): boolean {
@@ -34,12 +35,10 @@ function hasAnyRowData(rows: ColpRow[]): boolean {
   });
 }
 
-function countImageRows(rows: ColpRow[]): number {
+function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
+  if (!enabled) return 0;
   return rows.filter(
-    (r) =>
-      r.color_code.trim() !== '' ||
-      r.t1ImageUrl.trim() !== '' ||
-      (r.customCdnPath?.trim() ?? '') !== ''
+    (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
   ).length;
 }
 
@@ -47,9 +46,10 @@ export default function ColpWorkspace() {
   const [tab, setTab] = useState<ActiveTab>('entry');
   const [rows, setRows] = useState<ColpRow[]>(() => [createEmptyRow()]);
   const [history, setHistory] = useState<HistoryBatch[]>([]);
+  const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
-  // Restore active rows and history on mount
+  // Restore active rows, history, and image toggle on mount
   useEffect(() => {
     try {
       const savedRows = localStorage.getItem(STORAGE_KEY);
@@ -67,6 +67,11 @@ export default function ColpWorkspace() {
         if (Array.isArray(parsedHistory)) {
           setHistory(parsedHistory.slice(0, MAX_HISTORY_BATCHES));
         }
+      }
+
+      const savedToggle = localStorage.getItem(IMAGE_TOGGLE_KEY);
+      if (savedToggle === 'true') {
+        setEnableImageExtraction(true);
       }
     } catch {
       // Ignore malformed storage
@@ -95,6 +100,16 @@ export default function ColpWorkspace() {
     }
   }, [history, hydrated]);
 
+  // Auto-save image extraction toggle
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(IMAGE_TOGGLE_KEY, String(enableImageExtraction));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [enableImageExtraction, hydrated]);
+
   const archiveCurrentBatch = (reason: 'Reset All' | 'Manual Save') => {
     if (!hasAnyRowData(rows)) return false;
 
@@ -114,7 +129,7 @@ export default function ColpWorkspace() {
       savedAt: formattedDateTime,
       reason,
       rowCount: rows.length,
-      imageCount: countImageRows(rows),
+      imageCount: countValidImageRows(rows, true),
       sql: buildOrderedSql(rows),
       rows: rows.map((r) => ({ ...r, updateSet: { ...r.updateSet } })),
     };
@@ -124,12 +139,17 @@ export default function ColpWorkspace() {
   };
 
   const handleResetAll = () => {
-    if (!window.confirm('Reset the grid? Your current batch will be saved to History automatically.')) {
+    if (
+      !window.confirm(
+        'Reset the grid? Your current batch will be saved to History automatically.'
+      )
+    ) {
       return;
     }
     archiveCurrentBatch('Reset All');
     localStorage.removeItem(STORAGE_KEY);
     setRows([createEmptyRow()]);
+    setEnableImageExtraction(false);
     setTab('entry');
   };
 
@@ -144,6 +164,9 @@ export default function ColpWorkspace() {
     const clonedRows = batch.rows.map((r) => ({ ...r, updateSet: { ...r.updateSet } }));
     syncRowIdCounter(clonedRows);
     setRows(clonedRows);
+    if (targetTab === 'images' || batch.imageCount > 0) {
+      setEnableImageExtraction(true);
+    }
     setTab(targetTab);
   };
 
@@ -157,7 +180,7 @@ export default function ColpWorkspace() {
     localStorage.removeItem(HISTORY_STORAGE_KEY);
   };
 
-  const imageCount = countImageRows(rows);
+  const imageCount = countValidImageRows(rows, enableImageExtraction);
 
   return (
     <div className="min-h-screen bg-slate-50/70 text-slate-900">
@@ -171,9 +194,22 @@ export default function ColpWorkspace() {
       />
 
       <main className="mx-auto max-w-[1600px] p-5">
-        {tab === 'entry' && <BulkGrid rows={rows} setRows={setRows} />}
+        {tab === 'entry' && (
+          <BulkGrid
+            rows={rows}
+            setRows={setRows}
+            enableImageExtraction={enableImageExtraction}
+            setEnableImageExtraction={setEnableImageExtraction}
+          />
+        )}
         {tab === 'sql' && <SqlViewer rows={rows} />}
-        {tab === 'images' && <ImageExtractor rows={rows} />}
+        {tab === 'images' && (
+          <ImageExtractor
+            rows={rows}
+            enableImageExtraction={enableImageExtraction}
+            setEnableImageExtraction={setEnableImageExtraction}
+          />
+        )}
         {tab === 'history' && (
           <HistoryViewer
             history={history}
