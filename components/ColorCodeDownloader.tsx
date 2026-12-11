@@ -80,7 +80,6 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
     });
   };
 
-  // Supports pasting 1-column or 2-column (ColorName [TAB] ImageUrl) data directly from Excel / Sheets
   const handleCellPaste = (
     e: React.ClipboardEvent<HTMLInputElement>,
     rowIdx: number,
@@ -314,18 +313,18 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
   return (
     <section className="space-y-4">
       {/* Sticky Toolbar */}
-      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-sm backdrop-blur-md">
+      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/90 bg-white/95 p-4 shadow-md shadow-slate-200/60 backdrop-blur-md">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-sm shadow-indigo-500/25">
             <Palette className="h-5 w-5" />
           </div>
           <div>
             <h2 className="text-sm font-bold text-slate-900">
               Color Code Swatch Downloader ({validRows.length} ready)
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-600">
               Downloads exact URLs as-is (any brand) → saved as lowercase{' '}
-              <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-slate-700">
+              <code className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono text-slate-800">
                 color_code/&lt;name&gt;.png
               </code>
               . Paste multiple rows from Sheets/Excel directly into any cell.
@@ -337,7 +336,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
           <button
             disabled={isZipping}
             onClick={() => setRows((p) => [...p, createEmptyColorCodeRow()])}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" /> Add Row
           </button>
@@ -349,19 +348,19 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
               setStatusMap({});
               setNotice(null);
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 disabled:opacity-50"
           >
             <Trash2 className="h-3.5 w-3.5" /> Clear
           </button>
 
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs shadow-xs">
             <Zap className="h-3.5 w-3.5 text-amber-500" />
             <span className="font-medium text-slate-600">Speed:</span>
             <select
               disabled={isZipping}
               value={speed}
               onChange={(e) => setSpeed(e.target.value as SpeedPreset)}
-              className="bg-transparent font-semibold text-slate-800 outline-none"
+              className="bg-transparent font-semibold text-slate-900 outline-none"
             >
               {(Object.keys(SPEED_CONFIG) as SpeedPreset[]).map((key) => (
                 <option key={key} value={key}>
@@ -385,7 +384,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
             <button
               disabled={validRows.length === 0}
               onClick={handleDownloadZip}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
               Download color_code.zip
@@ -395,54 +394,73 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
       </div>
 
       {/* Table */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
         {notice && (
-          <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs font-medium text-amber-900">
+          <div className="flex items-center gap-2.5 border-b border-amber-300 bg-amber-50 px-5 py-3 text-xs font-semibold text-amber-950">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span>{notice}</span>
           </div>
         )}
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-900 uppercase tracking-wider text-slate-200">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-slate-900 font-bold uppercase tracking-wider text-slate-100">
               <tr>
-                <th className="w-12 px-3 py-3 text-center">#</th>
-                <th className="min-w-[180px] px-3 py-3">Color Code Name</th>
-                <th className="min-w-[420px] px-3 py-3">Image URL (Exact — Any Brand)</th>
-                <th className="min-w-[190px] px-3 py-3">Output Path</th>
-                <th className="min-w-[180px] px-3 py-3">Status</th>
-                <th className="w-36 px-3 py-3 text-right">Action</th>
+                <th className="w-12 border-b-2 border-r border-slate-600 px-3 py-3 text-center">
+                  #
+                </th>
+                <th className="min-w-[180px] border-b-2 border-r border-slate-600 px-3 py-3">
+                  Color Name / Code
+                </th>
+                <th className="min-w-[420px] border-b-2 border-r border-slate-600 px-3 py-3">
+                  Image URL (Exact — Any Brand)
+                </th>
+                <th className="min-w-[190px] border-b-2 border-r border-slate-600 px-3 py-3">
+                  Output Path
+                </th>
+                <th className="min-w-[180px] border-b-2 border-r border-slate-600 px-3 py-3">
+                  Status
+                </th>
+                <th className="w-36 border-b-2 border-slate-600 px-3 py-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-slate-300">
               {rows.map((row, idx) => {
                 const fileName = formatColorFileName(row.colorName);
                 const exactUrl = row.imageUrl.trim();
                 const status = statusMap[row.id] || 'Ready';
 
                 return (
-                  <tr key={row.id} className="hover:bg-slate-50/70">
-                    <td className="px-3 py-2 text-center font-mono text-slate-400">{idx + 1}</td>
+                  <tr
+                    key={row.id}
+                    className={
+                      idx % 2 === 1
+                        ? 'bg-slate-100/65 hover:bg-indigo-50/40'
+                        : 'bg-white hover:bg-indigo-50/40'
+                    }
+                  >
+                    <td className="border-r border-slate-300 px-3 py-2 text-center font-mono font-semibold text-slate-500">
+                      {idx + 1}
+                    </td>
 
-                    <td className="px-2 py-1.5">
+                    <td className="border-r border-slate-300 px-2 py-1.5">
                       <input
                         value={row.colorName}
                         onPaste={(e) => handleCellPaste(e, idx, 'colorName')}
                         onChange={(e) => updateRow(row.id, { colorName: e.target.value })}
                         placeholder="e.g. PX9 or pw7"
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-800 outline-none focus:border-blue-500"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
                       />
                     </td>
 
-                    <td className="px-2 py-1.5">
+                    <td className="border-r border-slate-300 px-2 py-1.5">
                       <div className="flex items-center gap-1.5">
                         <input
                           value={row.imageUrl}
                           onPaste={(e) => handleCellPaste(e, idx, 'imageUrl')}
                           onChange={(e) => updateRow(row.id, { imageUrl: e.target.value })}
-                          placeholder="e.g. https://www.ramtrucks.com/mediaserver/iris?..."
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-slate-700 outline-none focus:border-blue-500"
+                          placeholder="https://www.ramtrucks.com/mediaserver/iris?..."
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
                         />
                         {exactUrl && (
                           <a
@@ -450,7 +468,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
                             target="_blank"
                             rel="noopener noreferrer"
                             title="Open exact URL in new tab"
-                            className="shrink-0 rounded-md p-1.5 text-blue-600 hover:bg-blue-50"
+                            className="shrink-0 rounded-md p-1.5 text-indigo-600 hover:bg-indigo-50"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
@@ -458,30 +476,30 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
                       </div>
                     </td>
 
-                    <td className="px-3 py-2 font-mono text-slate-700">
+                    <td className="border-r border-slate-300 px-3 py-2 font-mono text-slate-700">
                       {fileName ? (
                         <span>
-                          <span className="text-slate-400">color_code/</span>
+                          <span className="text-slate-500">color_code/</span>
                           <strong className="text-slate-900">{fileName}</strong>
                         </span>
                       ) : (
-                        <span className="text-slate-300">—</span>
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    <td className="px-3 py-2">
+                    <td className="border-r border-slate-300 px-3 py-2">
                       <span
                         title={status}
-                        className={`inline-flex max-w-[200px] items-center gap-1 truncate rounded-full px-2.5 py-0.5 font-semibold ${
+                        className={`inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border px-2.5 py-0.5 font-semibold ${
                           status.startsWith('Downloaded')
-                            ? 'bg-emerald-50 text-emerald-700'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                             : status.startsWith('Not Found')
-                            ? 'bg-amber-50 text-amber-700'
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
                             : status.startsWith('FAILED')
-                            ? 'bg-rose-50 text-rose-700'
+                            ? 'border-rose-300 bg-rose-50 text-rose-800'
                             : status === 'Downloading...' || status === 'Queued...'
-                            ? 'bg-blue-50 text-blue-700'
-                            : 'bg-slate-100 text-slate-600'
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                            : 'border-slate-300 bg-slate-100 text-slate-700'
                         }`}
                       >
                         {status.startsWith('Downloaded') && (
@@ -505,7 +523,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
                         <button
                           disabled={isZipping || !fileName || !exactUrl}
                           onClick={() => handleDownloadSingle(row)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40"
                         >
                           <Download className="h-3.5 w-3.5" />
                           Download
@@ -514,7 +532,7 @@ export function ColorCodeDownloader({ rows, setRows }: ColorCodeDownloaderProps)
                           disabled={isZipping}
                           onClick={() => removeRow(row.id)}
                           title="Remove row"
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

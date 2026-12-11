@@ -10,6 +10,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -36,9 +37,9 @@ interface CellCoord {
 
 const ACTION_STYLES: Record<ActionType | '', string> = {
   '': 'text-slate-400 bg-transparent',
-  INSERT: 'text-emerald-700 bg-emerald-50/70',
-  UPDATE: 'text-amber-700 bg-amber-50/70',
-  DELETE: 'text-rose-700 bg-rose-50/70',
+  INSERT: 'text-emerald-800 bg-emerald-100/85',
+  UPDATE: 'text-amber-800 bg-amber-100/85',
+  DELETE: 'text-rose-800 bg-rose-100/85',
 };
 
 const FIXED_WIDTH_COLS = new Set(['customCdnPath', 't1ImageUrl']);
@@ -120,7 +121,7 @@ export function BulkGrid({
     return widths;
   }, [visibleCols, rows]);
 
-  // Compute pixel left offsets for pinned columns using dynamic widths (Checkbox 44px + Row# 44px = 88px base)
+  // Compute pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
   const pinnedOffsets = useMemo(() => {
     const offsets: Record<string, number> = {};
     let currentLeft = 88;
@@ -155,6 +156,10 @@ export function BulkGrid({
     return r >= selRange.minR && r <= selRange.maxR && c >= selRange.minC && c <= selRange.maxC;
   };
 
+  const isAnchorCell = (r: number, c: number) => {
+    return selAnchor !== null && selAnchor.r === r && selAnchor.c === c;
+  };
+
   const selectedCellCount = selRange
     ? (selRange.maxR - selRange.minR + 1) * (selRange.maxC - selRange.minC + 1)
     : 0;
@@ -165,7 +170,6 @@ export function BulkGrid({
     return () => window.removeEventListener('mouseup', handleMouseUp);
   }, []);
 
-  // Helper to write a value safely to a row/col (with Base Price digit-only formatting)
   const assignCellValue = useCallback((updated: ColpRow, key: keyof ColpRow, clean: string) => {
     if (key === 'action') {
       const upper = clean.toUpperCase();
@@ -210,7 +214,6 @@ export function BulkGrid({
 
       const isSingleValue = lines.length === 1 && !lines[0].includes('\t');
 
-      // If a single value is pasted while multiple cells are selected, fill ALL selected cells
       if (isSingleValue && selRange && selectedCellCount > 1) {
         const clean = lines[0].trim();
         setRows((prev) => {
@@ -230,7 +233,6 @@ export function BulkGrid({
         return;
       }
 
-      // Single or multi-cell TSV paste starting at target cell
       setRows((prev) => {
         const next = [...prev];
         lines.forEach((line, rOffset) => {
@@ -276,7 +278,6 @@ export function BulkGrid({
         inputEl.selectionEnd !== null &&
         inputEl.selectionStart !== inputEl.selectionEnd;
 
-      // If user highlighted partial text inside a single input, let browser copy that text
       if (selectedCellCount === 1 && isTextHighlighted) return;
 
       e.preventDefault();
@@ -444,91 +445,102 @@ export function BulkGrid({
   return (
     <section className="space-y-4">
       {/* Sticky Single-Row Action Toolbar */}
-      <div className="sticky top-[68px] z-20 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 p-3.5 shadow-sm backdrop-blur-md">
-        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
-          <Layers className="h-3.5 w-3.5 text-slate-500" />
-          <select
-            value={tableFilter}
-            onChange={(e) => setTableFilter(e.target.value as 'ALL' | TableName)}
-            className="bg-transparent font-medium text-slate-700 outline-none"
+      <div className="sticky top-[68px] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300/90 bg-white/95 p-3.5 shadow-md shadow-slate-200/60 backdrop-blur-md">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs shadow-xs">
+            <Layers className="h-3.5 w-3.5 text-indigo-600" />
+            <select
+              value={tableFilter}
+              onChange={(e) => setTableFilter(e.target.value as 'ALL' | TableName)}
+              className="bg-transparent font-semibold text-slate-800 outline-none"
+            >
+              <option value="ALL">All Columns (Sheet Order)</option>
+              <option value="fca_ore_color_lookup">Color Table Only</option>
+              <option value="fca_ore_drivetype_lookup">DriveType Table Only</option>
+            </select>
+          </div>
+
+          <button
+            onClick={() => setRows((p) => [...p, createEmptyRow()])}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
           >
-            <option value="ALL">All Columns (Sheet Order)</option>
-            <option value="fca_ore_color_lookup">Color Table Only</option>
-            <option value="fca_ore_drivetype_lookup">DriveType Table Only</option>
-          </select>
+            <Plus className="h-3.5 w-3.5" /> Add Row
+          </button>
+
+          <button
+            onClick={handleDuplicateSelected}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
+          </button>
+
+          <button
+            onClick={() => {
+              if (selectedIds.size > 0) {
+                setRows((p) => p.filter((r) => !selectedIds.has(r.id)));
+                setSelectedIds(new Set());
+              } else {
+                setRows([createEmptyRow()]);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
+          </button>
+
+          {/* Image Extraction Required Toggle */}
+          <label
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+              enableImageExtraction
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-800 shadow-xs'
+                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+            title="Enable CDN Path and T1 Image URL columns for image extraction"
+          >
+            <input
+              type="checkbox"
+              checked={enableImageExtraction}
+              onChange={(e) => setEnableImageExtraction(e.target.checked)}
+              className="rounded border-slate-400 accent-indigo-600"
+            />
+            <ImageDown className="h-3.5 w-3.5" />
+            <span>Image Extraction Required</span>
+          </label>
+
+          {pinnedCols.length > 0 && (
+            <button
+              onClick={() => setPinnedCols([])}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
+              title="Unpin all sticky columns"
+            >
+              <PinOff className="h-3.5 w-3.5" />
+              Unpin ({pinnedCols.length})
+            </button>
+          )}
         </div>
 
-        <button
-          onClick={() => setRows((p) => [...p, createEmptyRow()])}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
-        >
-          <Plus className="h-3.5 w-3.5" /> Add Row
-        </button>
-
-        <button
-          onClick={handleDuplicateSelected}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-        >
-          <Copy className="h-3.5 w-3.5" />
-          Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'All'}
-        </button>
-
-        <button
-          onClick={() => {
-            if (selectedIds.size > 0) {
-              setRows((p) => p.filter((r) => !selectedIds.has(r.id)));
-              setSelectedIds(new Set());
-            } else {
-              setRows([createEmptyRow()]);
-            }
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
-        </button>
-
-        {/* Image Extraction Required Toggle */}
-        <label
-          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-            enableImageExtraction
-              ? 'border-blue-300 bg-blue-50 text-blue-700'
-              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-          }`}
-          title="Enable CDN Path and T1 Image URL columns for image extraction"
-        >
-          <input
-            type="checkbox"
-            checked={enableImageExtraction}
-            onChange={(e) => setEnableImageExtraction(e.target.checked)}
-            className="rounded border-slate-300 text-blue-600"
-          />
-          <ImageDown className="h-3.5 w-3.5" />
-          <span>Image Extraction Required</span>
-        </label>
-
-        {pinnedCols.length > 0 && (
-          <button
-            onClick={() => setPinnedCols([])}
-            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100"
-            title="Unpin all sticky columns"
-          >
-            <PinOff className="h-3.5 w-3.5" />
-            Unpin ({pinnedCols.length})
-          </button>
+        {/* High-Contrast Live Multi-Cell Selection Indicator */}
+        {selectedCellCount > 1 && (
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400 bg-violet-100 px-3 py-1.5 text-xs font-bold text-violet-900 shadow-xs">
+            <Sparkles className="h-3.5 w-3.5 text-violet-600" />
+            <span>{selectedCellCount} cells selected</span>
+            <span className="font-medium text-violet-700">· Ctrl+C / Ctrl+V</span>
+          </div>
         )}
       </div>
 
-      {/* Spreadsheet Grid Wrapper with Edge-Hover Auto-Scroll */}
-      <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {/* Spreadsheet Grid Wrapper with Darker Borders & Edge-Hover Auto-Scroll */}
+      <div className="relative overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
         {canScrollLeft && (
           <div
             onMouseEnter={() => startAutoScroll('left')}
             onMouseLeave={stopAutoScroll}
             title="Hover to scroll left"
-            className="absolute bottom-0 left-0 top-0 z-20 flex w-9 cursor-w-resize items-center justify-center bg-gradient-to-r from-slate-900/15 to-transparent transition-opacity hover:from-blue-600/25"
+            className="absolute bottom-0 left-0 top-0 z-20 flex w-9 cursor-w-resize items-center justify-center bg-gradient-to-r from-slate-900/20 to-transparent transition-opacity hover:from-indigo-600/30"
           >
-            <div className="rounded-full bg-white/90 p-1 text-slate-700 shadow-sm">
+            <div className="rounded-full border border-slate-300 bg-white/95 p-1 text-slate-800 shadow-md">
               <ChevronLeft className="h-4 w-4" />
             </div>
           </div>
@@ -539,9 +551,9 @@ export function BulkGrid({
             onMouseEnter={() => startAutoScroll('right')}
             onMouseLeave={stopAutoScroll}
             title="Hover to scroll right"
-            className="absolute bottom-0 right-0 top-0 z-20 flex w-9 cursor-e-resize items-center justify-center bg-gradient-to-l from-slate-900/15 to-transparent transition-opacity hover:from-blue-600/25"
+            className="absolute bottom-0 right-0 top-0 z-20 flex w-9 cursor-e-resize items-center justify-center bg-gradient-to-l from-slate-900/20 to-transparent transition-opacity hover:from-indigo-600/30"
           >
-            <div className="rounded-full bg-white/90 p-1 text-slate-700 shadow-sm">
+            <div className="rounded-full border border-slate-300 bg-white/95 p-1 text-slate-800 shadow-md">
               <ChevronRight className="h-4 w-4" />
             </div>
           </div>
@@ -553,22 +565,22 @@ export function BulkGrid({
           className="overflow-auto min-h-[460px] max-h-[68vh]"
         >
           <table ref={tableRef} className="w-max min-w-full border-collapse text-sm select-none">
-            <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-semibold uppercase tracking-wider text-slate-200">
+            <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100">
               <tr>
                 <th
                   style={{ left: 0 }}
-                  className="sticky top-0 z-40 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                  className="sticky top-0 z-40 border-b-2 border-r border-slate-600 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
                 >
                   <input
                     type="checkbox"
                     checked={rows.length > 0 && selectedIds.size === rows.length}
                     onChange={toggleSelectAll}
-                    className="rounded border-slate-500"
+                    className="rounded border-slate-400 accent-indigo-500"
                   />
                 </th>
                 <th
                   style={{ left: 44 }}
-                  className="sticky top-0 z-40 border-b border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                  className="sticky top-0 z-40 border-b-2 border-r border-slate-600 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center text-slate-300"
                 >
                   #
                 </th>
@@ -583,9 +595,9 @@ export function BulkGrid({
                         width: w,
                         ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
                       }}
-                      className={`border-b border-r border-slate-700 px-3 py-3 text-left whitespace-nowrap ${
+                      className={`border-b-2 border-r border-slate-600 px-3 py-3 text-left whitespace-nowrap ${
                         isPinned
-                          ? 'sticky top-0 z-40 bg-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.4)]'
+                          ? 'sticky top-0 z-40 bg-indigo-950 text-indigo-100 shadow-[3px_0_8px_-2px_rgba(0,0,0,0.45)]'
                           : ''
                       }`}
                     >
@@ -597,7 +609,7 @@ export function BulkGrid({
                           title={isPinned ? 'Unpin column' : 'Pin column to left'}
                           className={`rounded p-1 transition ${
                             isPinned
-                              ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+                              ? 'bg-indigo-500/30 text-indigo-200 hover:bg-indigo-500/45'
                               : 'text-slate-400 hover:bg-slate-700 hover:text-white'
                           }`}
                         >
@@ -609,29 +621,40 @@ export function BulkGrid({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-slate-300">
               {rows.map((row, rIdx) => {
                 const isRowChecked = selectedIds.has(row.id);
+                const isEven = rIdx % 2 === 1;
+                const rowBaseBg = isRowChecked
+                  ? 'bg-sky-50'
+                  : isEven
+                  ? 'bg-slate-100/65 hover:bg-indigo-50/40'
+                  : 'bg-white hover:bg-indigo-50/40';
+                const stickyBaseBg = isRowChecked
+                  ? 'bg-sky-100/90'
+                  : isEven
+                  ? 'bg-slate-100'
+                  : 'bg-white';
+
                 return (
                   <React.Fragment key={row.id}>
-                    <tr className={isRowChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/80'}>
+                    <tr className={`transition-colors ${rowBaseBg}`}>
                       <td
                         style={{ left: 0 }}
-                        className={`sticky z-10 border-r border-slate-200 p-2 text-center ${
-                          isRowChecked ? 'bg-blue-50' : 'bg-white'
+                        className={`sticky z-10 border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
+                          isRowChecked ? 'border-l-4 border-l-sky-500' : ''
                         }`}
                       >
                         <input
                           type="checkbox"
                           checked={isRowChecked}
                           onChange={() => toggleSelect(row.id)}
+                          className="accent-sky-600"
                         />
                       </td>
                       <td
                         style={{ left: 44 }}
-                        className={`sticky z-10 border-r border-slate-200 p-2 text-center font-mono text-xs text-slate-400 ${
-                          isRowChecked ? 'bg-blue-50' : 'bg-white'
-                        }`}
+                        className={`sticky z-10 border-r border-slate-300 p-2 text-center font-mono text-xs font-semibold text-slate-500 ${stickyBaseBg}`}
                       >
                         {rIdx + 1}
                       </td>
@@ -640,13 +663,22 @@ export function BulkGrid({
                         const isPinned = pinnedCols.includes(col.key);
                         const w = colWidths[col.key] ?? col.pxWidth;
                         const cellSelected = isCellSelected(rIdx, cIdx);
-                        const cellBg = cellSelected
-                          ? 'bg-blue-100/70 ring-1 ring-inset ring-blue-500'
-                          : isPinned
-                          ? isRowChecked
-                            ? 'bg-blue-50'
-                            : 'bg-white'
-                          : '';
+                        const anchor = isAnchorCell(rIdx, cIdx);
+
+                        // Distinct high-contrast colors:
+                        // - Multi-cell Shift/Drag selection: rich Violet
+                        // - Single active cell: crisp Indigo
+                        // - Pinned column: subtle solid background
+                        let cellHighlight = '';
+                        if (cellSelected && selectedCellCount > 1) {
+                          cellHighlight = anchor
+                            ? 'bg-violet-300/80 ring-2 ring-inset ring-violet-700 text-violet-950 font-semibold'
+                            : 'bg-violet-200/85 ring-1 ring-inset ring-violet-500 text-violet-950 font-medium';
+                        } else if (cellSelected) {
+                          cellHighlight = 'bg-indigo-100/85 ring-2 ring-inset ring-indigo-600';
+                        } else if (isPinned) {
+                          cellHighlight = stickyBaseBg;
+                        }
 
                         return (
                           <td
@@ -670,9 +702,9 @@ export function BulkGrid({
                                 setSelFocus({ r: rIdx, c: cIdx });
                               }
                             }}
-                            className={`border-r border-slate-200 p-0 ${cellBg} ${
+                            className={`border-r border-slate-300 p-0 ${cellHighlight} ${
                               isPinned
-                                ? 'sticky z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]'
+                                ? 'sticky z-10 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.18)]'
                                 : ''
                             }`}
                           >
@@ -682,7 +714,11 @@ export function BulkGrid({
                                 onChange={(e) =>
                                   updateRow(row.id, { action: e.target.value as ActionType | '' })
                                 }
-                                className={`w-full px-2.5 py-2 font-bold outline-none ${ACTION_STYLES[row.action]}`}
+                                className={`w-full px-2.5 py-2 font-bold outline-none ${
+                                  cellSelected && selectedCellCount > 1
+                                    ? 'bg-transparent text-violet-950'
+                                    : ACTION_STYLES[row.action]
+                                }`}
                               >
                                 <option value=""></option>
                                 <option value="INSERT">INSERT</option>
@@ -695,7 +731,7 @@ export function BulkGrid({
                                 onChange={(e) =>
                                   updateRow(row.id, { table: e.target.value as TableName | '' })
                                 }
-                                className="w-full bg-transparent px-2.5 py-2 text-slate-700 outline-none focus:bg-blue-50"
+                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
                               >
                                 <option value=""></option>
                                 <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
@@ -707,7 +743,7 @@ export function BulkGrid({
                               <select
                                 value={row.make}
                                 onChange={(e) => updateRow(row.id, { make: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 font-medium outline-none focus:bg-blue-50"
+                                className="w-full bg-transparent px-2.5 py-2 font-semibold text-slate-900 outline-none"
                               >
                                 <option value=""></option>
                                 {MAKES.map((m) => (
@@ -720,7 +756,7 @@ export function BulkGrid({
                               <select
                                 value={row.color_type}
                                 onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
                               >
                                 <option value=""></option>
                                 <option value="M">M</option>
@@ -731,7 +767,7 @@ export function BulkGrid({
                               <select
                                 value={row.is_default}
                                 onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 outline-none focus:bg-blue-50"
+                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
                               >
                                 <option value=""></option>
                                 <option value="Y">Y</option>
@@ -741,7 +777,7 @@ export function BulkGrid({
                               <input
                                 value={val}
                                 onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 text-slate-800 outline-none focus:bg-blue-50 select-text"
+                                className="w-full bg-transparent px-2.5 py-2 text-slate-900 outline-none select-text"
                               />
                             )}
                           </td>
@@ -750,13 +786,15 @@ export function BulkGrid({
                     </tr>
 
                     {row.action === 'UPDATE' && (
-                      <tr data-update-set-row="true" className="bg-amber-50/80">
+                      <tr data-update-set-row="true" className="bg-amber-50">
                         <td
                           colSpan={visibleCols.length + 2}
-                          className="border-b border-amber-200 px-4 py-2 text-xs"
+                          className="border-b border-amber-300 px-4 py-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold text-amber-800">Row #{rIdx + 1} SET:</span>
+                            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-bold text-amber-950">
+                              Row #{rIdx + 1} SET
+                            </span>
                             <select
                               defaultValue=""
                               disabled={!row.table}
@@ -764,7 +802,7 @@ export function BulkGrid({
                                 if (e.target.value) updateSetField(row.id, e.target.value, '');
                                 e.target.value = '';
                               }}
-                              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium disabled:opacity-50"
+                              className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-950 disabled:opacity-50"
                             >
                               <option value="">
                                 {row.table ? '+ Add SET Column' : 'Select a Table first'}
@@ -779,18 +817,18 @@ export function BulkGrid({
                             {Object.entries(row.updateSet).map(([col, v]) => (
                               <span
                                 key={col}
-                                className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 shadow-xs"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 shadow-xs"
                               >
-                                <strong className="font-mono text-amber-900">{col} =</strong>
+                                <strong className="font-mono text-amber-950">{col} =</strong>
                                 <input
                                   value={v}
                                   onChange={(e) => updateSetField(row.id, col, e.target.value)}
                                   placeholder="New value"
-                                  className="w-28 border-b border-slate-300 px-1 outline-none focus:border-amber-600"
+                                  className="w-28 border-b border-slate-400 px-1 text-slate-900 outline-none focus:border-amber-600"
                                 />
                                 <button
                                   onClick={() => removeSetField(row.id, col)}
-                                  className="font-bold text-rose-500 hover:text-rose-700"
+                                  className="font-bold text-rose-600 hover:text-rose-800"
                                 >
                                   ×
                                 </button>

@@ -125,7 +125,6 @@ export function ImageExtractor({
     const { concurrency, delayMs } = SPEED_CONFIG[speed];
     const zip = new JSZip();
 
-    // Group rows by unique rewritten URL so duplicate URLs are fetched ONLY ONCE
     interface RowItem {
       row: ColpRow;
       serial: number;
@@ -249,7 +248,6 @@ export function ImageExtractor({
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     if (downloadedCount > 0) {
-      // STORE avoids re-compressing already-compressed PNGs -> near-instant ZIP generation
       const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
       downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
     }
@@ -283,19 +281,21 @@ export function ImageExtractor({
 
   if (!enableImageExtraction) {
     return (
-      <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center shadow-sm">
-        <ImageDown className="mx-auto mb-3 h-10 w-10 text-blue-500" />
+      <section className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-12 text-center shadow-md shadow-slate-200/60">
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">
+          <ImageDown className="h-6 w-6" />
+        </div>
         <h2 className="text-base font-bold text-slate-900">
           Is Image Extraction Required for These Queries?
         </h2>
-        <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-500">
+        <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-600">
           Enable image extraction to unlock the <strong>CDN Path</strong> and{' '}
           <strong>T1 Image URL</strong> columns in the Bulk Grid. Rows where either column is left
           empty will be skipped automatically.
         </p>
         <button
           onClick={() => setEnableImageExtraction(true)}
-          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
         >
           <ImageDown className="h-4 w-4" />
           Yes, Enable Image Extraction
@@ -305,26 +305,26 @@ export function ImageExtractor({
   }
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+    <section className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-300 bg-slate-50/80 px-5 py-4">
         <div>
           <h2 className="text-sm font-bold text-slate-900">
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-600">
             Parallel Keep-Alive server downloads with instant ZIP packaging and URL deduplication.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs shadow-xs">
             <Zap className="h-3.5 w-3.5 text-amber-500" />
             <span className="font-medium text-slate-600">Speed:</span>
             <select
               disabled={isZipping}
               value={speed}
               onChange={(e) => setSpeed(e.target.value as SpeedPreset)}
-              className="bg-transparent font-semibold text-slate-800 outline-none"
+              className="bg-transparent font-semibold text-slate-900 outline-none"
             >
               {(Object.keys(SPEED_CONFIG) as SpeedPreset[]).map((key) => (
                 <option key={key} value={key}>
@@ -337,7 +337,7 @@ export function ImageExtractor({
           <button
             disabled={imageRows.length === 0 || isZipping}
             onClick={handleExportPowerShellCsv}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-xs transition hover:border-emerald-400 hover:bg-emerald-50/60 disabled:opacity-50"
           >
             <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
             Export CSV
@@ -355,7 +355,7 @@ export function ImageExtractor({
             <button
               disabled={imageRows.length === 0}
               onClick={handleDownloadImagesZip}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
               Download color_trim.zip
@@ -365,44 +365,59 @@ export function ImageExtractor({
       </div>
 
       {notice && (
-        <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs font-medium text-amber-900">
+        <div className="flex items-center gap-2.5 border-b border-amber-300 bg-amber-50 px-5 py-3 text-xs font-semibold text-amber-950">
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
           <span>{notice}</span>
         </div>
       )}
 
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 uppercase tracking-wider text-slate-500">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead className="bg-slate-900 font-bold uppercase tracking-wider text-slate-100">
             <tr>
-              <th className="px-4 py-3">Folder Path (after color_trim/)</th>
-              <th className="px-4 py-3">File Name</th>
-              <th className="px-4 py-3">Rewritten Image URL</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3 text-right">Action</th>
+              <th className="border-b-2 border-r border-slate-600 px-4 py-3">
+                Folder Path (after color_trim/)
+              </th>
+              <th className="border-b-2 border-r border-slate-600 px-4 py-3">File Name</th>
+              <th className="border-b-2 border-r border-slate-600 px-4 py-3">
+                Rewritten Image URL
+              </th>
+              <th className="border-b-2 border-r border-slate-600 px-4 py-3">Status</th>
+              <th className="border-b-2 border-slate-600 px-4 py-3 text-right">Action</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200">
+          <tbody className="divide-y divide-slate-300">
             {imageRows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
                   No valid image rows yet. Fill both <strong>CDN Path</strong> and{' '}
                   <strong>T1 Image URL</strong> in the Bulk Grid tab for the rows you want to
                   extract.
                 </td>
               </tr>
             ) : (
-              imageRows.map((r) => {
+              imageRows.map((r, idx) => {
                 const cdn = r.customCdnPath?.trim() || '';
                 const folder = getFolderFromCdn(cdn);
                 const fileName = getFileNameFromCdn(cdn, r.color_code);
                 const rewrittenUrl = rewriteT1Url(r.t1ImageUrl);
                 const status = imgStatus[r.id] || 'Ready';
                 return (
-                  <tr key={r.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono text-slate-700">{folder || '—'}</td>
-                    <td className="px-4 py-3 font-mono font-semibold text-slate-900">{fileName}</td>
-                    <td className="max-w-xs px-4 py-3 text-slate-500">
+                  <tr
+                    key={r.id}
+                    className={
+                      idx % 2 === 1
+                        ? 'bg-slate-100/65 hover:bg-indigo-50/40'
+                        : 'bg-white hover:bg-indigo-50/40'
+                    }
+                  >
+                    <td className="border-r border-slate-300 px-4 py-3 font-mono text-slate-800">
+                      {folder || '—'}
+                    </td>
+                    <td className="border-r border-slate-300 px-4 py-3 font-mono font-bold text-slate-900">
+                      {fileName}
+                    </td>
+                    <td className="max-w-xs border-r border-slate-300 px-4 py-3 text-slate-600">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate">{rewrittenUrl}</span>
                         <a
@@ -410,25 +425,25 @@ export function ImageExtractor({
                           target="_blank"
                           rel="noopener noreferrer"
                           title="Open rewritten image URL in new tab"
-                          className="shrink-0 text-blue-600 hover:text-blue-800"
+                          className="shrink-0 text-indigo-600 hover:text-indigo-800"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="border-r border-slate-300 px-4 py-3">
                       <span
                         title={status}
-                        className={`inline-flex max-w-xs items-center gap-1 truncate rounded-full px-2.5 py-0.5 font-semibold ${
+                        className={`inline-flex max-w-xs items-center gap-1 truncate rounded-full border px-2.5 py-0.5 font-semibold ${
                           status.startsWith('Downloaded')
-                            ? 'bg-emerald-50 text-emerald-700'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                             : status.startsWith('Not on T1')
-                            ? 'bg-amber-50 text-amber-700'
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
                             : status.startsWith('FAILED')
-                            ? 'bg-rose-50 text-rose-700'
+                            ? 'border-rose-300 bg-rose-50 text-rose-800'
                             : status === 'Downloading...' || status === 'Queued...'
-                            ? 'bg-blue-50 text-blue-700'
-                            : 'bg-slate-100 text-slate-600'
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                            : 'border-slate-300 bg-slate-100 text-slate-700'
                         }`}
                       >
                         {status.startsWith('Downloaded') && (
@@ -450,7 +465,7 @@ export function ImageExtractor({
                       <button
                         disabled={isZipping}
                         onClick={() => handleDownloadSingle(r)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40"
                       >
                         <Download className="h-3.5 w-3.5" />
                         Download
