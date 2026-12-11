@@ -13,6 +13,7 @@ import {
   Loader2,
   Square,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { ColpRow } from '@/types/colp';
 import {
@@ -32,6 +33,18 @@ interface FetchErrorInfo extends Error {
   code?: 'NOT_FOUND' | 'BLOCKED' | 'ERROR';
 }
 
+type SpeedPreset = 'turbo' | 'fast' | 'balanced' | 'safe';
+
+const SPEED_CONFIG: Record<
+  SpeedPreset,
+  { label: string; concurrency: number; delayMs: number }
+> = {
+  turbo: { label: '10x Turbo (10 parallel)', concurrency: 10, delayMs: 0 },
+  fast: { label: '5x Fast (Recommended)', concurrency: 5, delayMs: 0 },
+  balanced: { label: '3x Balanced', concurrency: 3, delayMs: 250 },
+  safe: { label: '1x Safe (Sequential)', concurrency: 1, delayMs: 1200 },
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function ImageExtractor({
@@ -41,7 +54,7 @@ export function ImageExtractor({
 }: ImageExtractorProps) {
   const [imgStatus, setImgStatus] = useState<Record<string, string>>({});
   const [isZipping, setIsZipping] = useState(false);
-  const [delayMs, setDelayMs] = useState<number>(1500);
+  const [speed, setSpeed] = useState<SpeedPreset>('fast');
   const [notice, setNotice] = useState<string | null>(null);
   const stopRequestedRef = useRef(false);
 
@@ -51,55 +64,34 @@ export function ImageExtractor({
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
-  const fetchFromServerPool = async (
+  const fetchFromServer = async (
     rewrittenUrl: string,
     rawUrl: string
   ): Promise<{ blob: Blob; strategy: string }> => {
-    const payload = JSON.stringify({ url: rewrittenUrl, rawUrl });
-
-    // 1. Primary Node server route (ScraperAPI / Upstream Proxy / PowerShell HTTP/1.1 / Raw / wsrv)
-    const primaryRes = await fetch('/api/proxy-image', {
+    const res = await fetch('/api/proxy-image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: payload,
+      body: JSON.stringify({ url: rewrittenUrl, rawUrl }),
     });
 
-    if (primaryRes.ok) {
+    if (res.ok) {
       return {
-        blob: await primaryRes.blob(),
-        strategy: primaryRes.headers.get('X-Strategy-Used') || 'server',
+        blob: await res.blob(),
+        strategy: res.headers.get('X-Strategy-Used') || 'server',
       };
     }
 
-    const primaryErr = await primaryRes.json().catch(() => null);
-
-    // 2. Secondary Vercel Edge Network server route (different IP pool & TLS stack)
-    const edgeRes = await fetch('/api/proxy-image-edge', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: payload,
-    });
-
-    if (edgeRes.ok) {
-      return {
-        blob: await edgeRes.blob(),
-        strategy: edgeRes.headers.get('X-Strategy-Used') || 'vercel-edge',
-      };
-    }
-
-    const edgeErr = await edgeRes.json().catch(() => null);
-    const combinedMessage = [
-      primaryErr?.error || `HTTP ${primaryRes.status}`,
-      edgeErr?.error || `edge:${edgeRes.status}`,
-    ].join(' | ');
-
-    const errObj = new Error(combinedMessage) as FetchErrorInfo;
+    const err = await res.json().catch(() => null);
+    const errObj = new Error(
+      err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
+    ) as FetchErrorInfo;
     errObj.code =
-      primaryRes.status === 404 && edgeRes.status === 404
+      err?.code ||
+      (res.status === 404
         ? 'NOT_FOUND'
-        : primaryRes.status === 403 || primaryRes.status === 429
+        : res.status === 403 || res.status === 429
         ? 'BLOCKED'
-        : 'ERROR';
+        : 'ERROR');
     throw errObj;
   };
 
@@ -116,7 +108,7 @@ export function ImageExtractor({
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const { blob, strategy } = await fetchFromServerPool(rewrittenUrl, row.t1ImageUrl);
+      const { blob, strategy } = await fetchFromServer(rewrittenUrl, row.t1ImageUrl);
       downloadFile(blob, fileName, 'image/png');
       setImgStatus((s) => ({ ...s, [row.id]: `Downloaded (${strategy})` }));
     } catch (err) {
@@ -130,108 +122,145 @@ export function ImageExtractor({
     setNotice(null);
     stopRequestedRef.current = false;
 
+    const { concurrency, delayMs } = SPEED_CONFIG[speed];
     const zip = new JSZip();
-    const urlCache = new Map<string, Blob>();
-    const missingUrlCache = new Set<string>();
-    const failed: string[] = ['SerialNumber,Folder,ImageName,Reason,RewrittenUrl'];
-    let serial = 0;
-    let consecutiveBlocks = 0;
-    let fetchedNetworkCount = 0;
-    let downloadedCount = 0;
 
-    for (const row of imageRows) {
-      if (stopRequestedRef.current) {
-        setImgStatus((s) => ({ ...s, [row.id]: 'Stopped' }));
-        continue;
-      }
+    // Group rows by unique rewritten URL so duplicate URLs are fetched ONLY ONCE
+    interface RowItem {
+      row: ColpRow;
+      serial: number;
+      folder: string;
+      fileName: string;
+      zipPath: string;
+    }
+    interface UrlTask {
+      rewrittenUrl: string;
+      rawUrl: string;
+      items: RowItem[];
+    }
 
+    const groupMap = new Map<string, UrlTask>();
+    const initialStatuses: Record<string, string> = {};
+
+    imageRows.forEach((row, idx) => {
       const cdn = row.customCdnPath?.trim() || '';
-      if (!cdn || !row.t1ImageUrl.trim()) continue;
-
-      serial++;
       const folder = getFolderFromCdn(cdn);
       const fileName = getFileNameFromCdn(cdn, row.color_code);
       const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
       const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
 
-      const cachedBlob = urlCache.get(rewrittenUrl);
-      if (cachedBlob) {
-        zip.file(zipPath, cachedBlob);
-        downloadedCount++;
-        setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded (Cached)' }));
-        continue;
-      }
+      initialStatuses[row.id] = 'Queued...';
 
-      if (missingUrlCache.has(rewrittenUrl)) {
-        setImgStatus((s) => ({ ...s, [row.id]: 'Not on T1 (404)' }));
-        failed.push(`${serial},"${folder}",${fileName},"HTTP 404","${rewrittenUrl}"`);
-        continue;
+      const existing = groupMap.get(rewrittenUrl);
+      const item: RowItem = { row, serial: idx + 1, folder, fileName, zipPath };
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groupMap.set(rewrittenUrl, {
+          rewrittenUrl,
+          rawUrl: row.t1ImageUrl,
+          items: [item],
+        });
       }
+    });
 
-      if (fetchedNetworkCount > 0 && delayMs > 0) {
-        const jitteredMs = Math.round(delayMs * (0.85 + Math.random() * 0.3));
-        setImgStatus((s) => ({
-          ...s,
-          [row.id]: `Waiting ${(jitteredMs / 1000).toFixed(1)}s...`,
-        }));
-        await sleep(jitteredMs);
+    setImgStatus((prev) => ({ ...prev, ...initialStatuses }));
+
+    const tasks = Array.from(groupMap.values());
+    const failedRows: { serial: number; line: string }[] = [];
+    let downloadedCount = 0;
+    let blockedHits = 0;
+    let nextTaskIdx = 0;
+
+    const runWorker = async () => {
+      while (true) {
+        const myIdx = nextTaskIdx++;
+        if (myIdx >= tasks.length) return;
+
+        const task = tasks[myIdx];
+
         if (stopRequestedRef.current) {
-          setImgStatus((s) => ({ ...s, [row.id]: 'Stopped' }));
-          continue;
-        }
-      }
-
-      setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
-      fetchedNetworkCount++;
-
-      try {
-        const { blob, strategy } = await fetchFromServerPool(rewrittenUrl, row.t1ImageUrl);
-        urlCache.set(rewrittenUrl, blob);
-        zip.file(zipPath, blob);
-        downloadedCount++;
-        consecutiveBlocks = 0;
-        setImgStatus((s) => ({ ...s, [row.id]: `Downloaded (${strategy})` }));
-      } catch (err) {
-        const info = err as FetchErrorInfo;
-
-        if (info.code === 'NOT_FOUND') {
-          missingUrlCache.add(rewrittenUrl);
-          consecutiveBlocks = 0;
-          setImgStatus((s) => ({ ...s, [row.id]: `Not on T1: ${info.message}` }));
-          failed.push(`${serial},"${folder}",${fileName},"${info.message}","${rewrittenUrl}"`);
+          setImgStatus((prev) => {
+            const patch: Record<string, string> = {};
+            task.items.forEach((it) => (patch[it.row.id] = 'Stopped'));
+            return { ...prev, ...patch };
+          });
           continue;
         }
 
-        setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${info.message}` }));
-        failed.push(`${serial},"${folder}",${fileName},"${info.message}","${rewrittenUrl}"`);
+        setImgStatus((prev) => {
+          const patch: Record<string, string> = {};
+          task.items.forEach((it) => (patch[it.row.id] = 'Downloading...'));
+          return { ...prev, ...patch };
+        });
 
-        if (info.code === 'BLOCKED') {
-          consecutiveBlocks++;
-          if (consecutiveBlocks >= 3) {
-            stopRequestedRef.current = true;
-            setNotice(
-              'Akamai blocked cloud IPs on 3 consecutive rows. Add SCRAPER_API_KEY in Vercel Environment Variables to rotate residential IPs automatically on the server.'
-            );
-          } else {
-            await sleep(4000);
+        try {
+          const { blob, strategy } = await fetchFromServer(task.rewrittenUrl, task.rawUrl);
+          task.items.forEach((it) => {
+            zip.file(it.zipPath, blob);
+            downloadedCount++;
+          });
+
+          setImgStatus((prev) => {
+            const patch: Record<string, string> = {};
+            task.items.forEach((it, i) => {
+              patch[it.row.id] = i === 0 ? `Downloaded (${strategy})` : 'Downloaded (Cached)';
+            });
+            return { ...prev, ...patch };
+          });
+        } catch (err) {
+          const info = err as FetchErrorInfo;
+          const isNotFound = info.code === 'NOT_FOUND';
+          const statusLabel = isNotFound
+            ? `Not on T1: ${info.message}`
+            : `FAILED: ${info.message}`;
+
+          setImgStatus((prev) => {
+            const patch: Record<string, string> = {};
+            task.items.forEach((it) => (patch[it.row.id] = statusLabel));
+            return { ...prev, ...patch };
+          });
+
+          task.items.forEach((it) => {
+            failedRows.push({
+              serial: it.serial,
+              line: `${it.serial},"${it.folder}",${it.fileName},"${info.message}","${task.rewrittenUrl}"`,
+            });
+          });
+
+          if (info.code === 'BLOCKED') {
+            blockedHits++;
+            if (blockedHits >= 3) {
+              stopRequestedRef.current = true;
+              setNotice(
+                'Rate limit / IP block detected—stopped remaining downloads. Try switching speed to "3x Balanced" or "1x Safe".'
+              );
+            }
           }
         }
+
+        if (delayMs > 0 && !stopRequestedRef.current) {
+          await sleep(delayMs);
+        }
       }
-    }
+    };
+
+    const workerCount = Math.min(concurrency, tasks.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     if (downloadedCount > 0) {
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      // STORE avoids re-compressing already-compressed PNGs -> near-instant ZIP generation
+      const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
       downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
     }
 
-    if (failed.length > 1) {
-      downloadFile(failed.join('\n'), 'FailedDownloads.csv', 'text/csv');
-    }
-
-    if (downloadedCount === 0 && !stopRequestedRef.current) {
-      setNotice(
-        '0 images downloaded across all server strategies. Check the trace inside Status or FailedDownloads.csv—if Vercel cloud IPs are blocked, set SCRAPER_API_KEY in Vercel Environment Variables.'
-      );
+    if (failedRows.length > 0) {
+      failedRows.sort((a, b) => a.serial - b.serial);
+      const csv = [
+        'SerialNumber,Folder,ImageName,Reason,RewrittenUrl',
+        ...failedRows.map((f) => f.line),
+      ].join('\n');
+      downloadFile(csv, 'FailedDownloads.csv', 'text/csv');
     }
 
     setIsZipping(false);
@@ -283,23 +312,25 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-500">
-            Multi-strategy server downloader (HTTP/1.1 TLS 1.2 + Edge + Raw URL + Residential Proxy).
+            Parallel Keep-Alive server downloads with instant ZIP packaging and URL deduplication.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
-            <Clock className="h-3.5 w-3.5 text-slate-500" />
-            <span className="font-medium text-slate-600">Delay:</span>
+            <Zap className="h-3.5 w-3.5 text-amber-500" />
+            <span className="font-medium text-slate-600">Speed:</span>
             <select
               disabled={isZipping}
-              value={delayMs}
-              onChange={(e) => setDelayMs(Number(e.target.value))}
+              value={speed}
+              onChange={(e) => setSpeed(e.target.value as SpeedPreset)}
               className="bg-transparent font-semibold text-slate-800 outline-none"
             >
-              <option value={500}>0.5s (Fast)</option>
-              <option value={1500}>1.5s (Safe)</option>
-              <option value={3000}>3.0s</option>
+              {(Object.keys(SPEED_CONFIG) as SpeedPreset[]).map((key) => (
+                <option key={key} value={key}>
+                  {SPEED_CONFIG[key].label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -395,7 +426,7 @@ export function ImageExtractor({
                             ? 'bg-amber-50 text-amber-700'
                             : status.startsWith('FAILED')
                             ? 'bg-rose-50 text-rose-700'
-                            : status === 'Downloading...' || status.startsWith('Waiting')
+                            : status === 'Downloading...' || status === 'Queued...'
                             ? 'bg-blue-50 text-blue-700'
                             : 'bg-slate-100 text-slate-600'
                         }`}
@@ -406,10 +437,12 @@ export function ImageExtractor({
                         {(status.startsWith('FAILED') || status.startsWith('Not on T1')) && (
                           <XCircle className="h-3.5 w-3.5 shrink-0" />
                         )}
-                        {(status === 'Downloading...' || status.startsWith('Waiting')) && (
+                        {status === 'Downloading...' && (
                           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                         )}
-                        {status === 'Ready' && <Clock className="h-3.5 w-3.5 shrink-0" />}
+                        {(status === 'Ready' || status === 'Queued...') && (
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                        )}
                         <span className="truncate">{status}</span>
                       </span>
                     </td>
