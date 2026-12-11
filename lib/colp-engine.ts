@@ -164,9 +164,9 @@ export function rewriteT1Url(rawUrl: string): string {
         .replace(/\\\//g, '/')
         .replace(/\\u0026/gi, '&');
 
-    if (normalized.includes('&&pov=')) {
+    if (/&&pov=/i.test(normalized)) {
         return normalized.replace(
-            /&&pov=.*$/,
+            /&&pov=.*$/i,
             '&&pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut='
         );
     }
