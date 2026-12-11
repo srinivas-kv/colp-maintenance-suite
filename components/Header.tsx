@@ -49,19 +49,13 @@ export function Header({
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/95 text-white shadow-xl shadow-slate-950/20 backdrop-blur-md">
-        {/* Live Flowing Top Accent Bar */}
+        {/* Flowing Top Accent Bar */}
         <div className="animate-gradient-flow h-[2.5px] w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-violet-500" />
 
         <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2 px-4 py-2.5">
-          {/* Live Brand Mark */}
+          {/* Brand Mark — PRO Badge */}
           <div className="flex shrink-0 items-center gap-2.5">
             <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-blue-600 to-cyan-400 shadow-lg shadow-cyan-500/25 ring-1 ring-white/25">
-              {/* Live Online Ping Dot */}
-              <span className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full border border-slate-950 bg-emerald-400" />
-              </span>
-
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -87,9 +81,8 @@ export function Header({
                 <span className="bg-gradient-to-r from-white via-slate-100 to-cyan-200 bg-clip-text text-sm font-extrabold tracking-tight text-transparent">
                   COLP Data Hub
                 </span>
-                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-emerald-300">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                  LIVE
+                <span className="rounded-md border border-cyan-400/35 bg-cyan-400/15 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-cyan-300">
+                  PRO
                 </span>
               </div>
               <p className="hidden text-[10px] font-medium tracking-wide text-slate-400 xl:block">
@@ -98,7 +91,7 @@ export function Header({
             </div>
           </div>
 
-          {/* Center Navigation Pill Dock — Clear Names + Live Animated Icons */}
+          {/* Center Navigation Pill Dock */}
           <nav className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/90 p-1 shadow-inner">
             <button onClick={() => setTab('entry')} className={navBtnClass(tab === 'entry')}>
               <Table2

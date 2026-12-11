@@ -9,17 +9,20 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   History,
   ImageDown,
   Link2,
   RotateCcw,
   Save,
   Search,
+  Share2,
   Trash2,
   X,
 } from 'lucide-react';
 import { HistoryBatch } from '@/types/colp';
 import { downloadFile } from '@/lib/colp-engine';
+import { exportStyledExcelXlsx } from '@/lib/share-utils';
 import { extractTicketBadge, normalizeTicketUrl } from '@/components/BatchMetadataModal';
 
 interface HistoryViewerProps {
@@ -27,6 +30,7 @@ interface HistoryViewerProps {
   maxHistory?: number;
   onSaveCurrentBatch: () => void;
   onRestoreBatch: (batch: HistoryBatch, targetTab: 'entry' | 'images') => void;
+  onShareBatch: (batch: HistoryBatch) => void;
   onDeleteBatch: (id: string) => void;
   onClearHistory: () => void;
 }
@@ -68,6 +72,7 @@ export function HistoryViewer({
   maxHistory = 100,
   onSaveCurrentBatch,
   onRestoreBatch,
+  onShareBatch,
   onDeleteBatch,
   onClearHistory,
 }: HistoryViewerProps) {
@@ -114,6 +119,16 @@ export function HistoryViewer({
     downloadFile(batch.sql || '', `${safeSlug || `batch_${num}`}.sql`, 'text/sql');
   };
 
+  const handleQuickExcel = (batch: HistoryBatch, num: number) => {
+    exportStyledExcelXlsx({
+      title: batch.title?.trim() || `Batch #${num}`,
+      ticketLinks: batch.ticketLinks || [],
+      rows: batch.rows || [],
+      sql: batch.sql,
+      savedAt: batch.savedAt,
+    });
+  };
+
   return (
     <section className="space-y-4">
       {/* Top Card: Header + Search Bar */}
@@ -129,7 +144,8 @@ export function HistoryViewer({
               </h2>
               <p className="text-xs text-slate-600">
                 Automatically saved with title &amp; ticket links before every{' '}
-                <strong>Reset All</strong>. Restore any batch to re-edit SQL or re-download images.
+                <strong>Reset All</strong>. Restore, export to styled Excel, or share via Email &amp;
+                Teams anytime.
               </p>
             </div>
           </div>
@@ -156,7 +172,7 @@ export function HistoryViewer({
 
         {/* Search Input */}
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[260px]">
+          <div className="relative min-w-[260px] flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -281,8 +297,26 @@ export function HistoryViewer({
                     </div>
                   </div>
 
-                  {/* Right: Actions */}
+                  {/* Right: Actions including Share & Styled Excel */}
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={() => onShareBatch(batch)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:from-indigo-700 hover:to-blue-700"
+                      title="Share via Email, Teams, GitLab, or Excel"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                      Share
+                    </button>
+
+                    <button
+                      onClick={() => handleQuickExcel(batch, displayNum)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                      title="Download styled Excel (.xlsx)"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Excel
+                    </button>
+
                     <button
                       onClick={() => handleCopySql(batch)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
@@ -318,10 +352,10 @@ export function HistoryViewer({
 
                     <button
                       onClick={() => onRestoreBatch(batch, 'images')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                      className="inline-flex items-center gap-1 rounded-lg border border-cyan-300 bg-cyan-50 px-2.5 py-1.5 text-xs font-semibold text-cyan-800 transition hover:bg-cyan-100"
                     >
                       <ImageDown className="h-3.5 w-3.5" />
-                      Restore Images
+                      Images
                     </button>
 
                     <button

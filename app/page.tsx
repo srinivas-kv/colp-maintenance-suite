@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, ImageDown, Palette, Terminal } from 'lucide-react';
+import { Activity, FileSpreadsheet, ImageDown, Palette, Share2, Terminal } from 'lucide-react';
 import { ActiveTab, ColorCodeRow, ColpRow, HistoryBatch } from '@/types/colp';
 import { buildOrderedSql, createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
+import { SharePayload, exportStyledExcelXlsx } from '@/lib/share-utils';
 import { Header } from '@/components/Header';
 import { BulkGrid } from '@/components/BulkGrid';
 import { SqlViewer } from '@/components/SqlViewer';
@@ -15,6 +16,7 @@ import {
 } from '@/components/ColorCodeDownloader';
 import { HistoryViewer } from '@/components/HistoryViewer';
 import { BatchMetadataModal } from '@/components/BatchMetadataModal';
+import { ShareBatchModal } from '@/components/ShareBatchModal';
 
 const STORAGE_KEY = 'colp_maintenance_rows_v1';
 const COLOR_CODE_STORAGE_KEY = 'colp_color_code_rows_v1';
@@ -97,6 +99,10 @@ export default function ColpWorkspace() {
   const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [metadataModalMode, setMetadataModalMode] = useState<'reset' | 'save' | null>(null);
+  const [shareState, setShareState] = useState<{
+    payload: SharePayload;
+    sourceLabel: 'Dashboard' | 'History';
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -308,12 +314,14 @@ export default function ColpWorkspace() {
     let updates = 0;
     let deletes = 0;
     const makes = new Set<string>();
+    const models = new Set<string>();
 
     for (const r of rows) {
       if (r.action === 'INSERT') inserts++;
       else if (r.action === 'UPDATE') updates++;
       else if (r.action === 'DELETE') deletes++;
       if (r.make.trim()) makes.add(r.make.trim().toUpperCase());
+      if (r.model.trim()) models.add(r.model.trim());
     }
 
     return {
@@ -322,8 +330,61 @@ export default function ColpWorkspace() {
       deletes,
       totalOps: inserts + updates + deletes,
       makes: Array.from(makes),
+      models: Array.from(models),
     };
   }, [rows]);
+
+  const buildDefaultDashboardTitle = () => {
+    if (telemetry.makes.length > 0 && telemetry.models.length > 0) {
+      return `${telemetry.makes.slice(0, 2).join('/')} ${telemetry.models.slice(0, 2).join(', ')} Data Update`;
+    }
+    if (telemetry.makes.length > 0) {
+      return `${telemetry.makes.join('/')} COLP Data Update`;
+    }
+    return 'COLP Data Update';
+  };
+
+  const handleOpenDashboardShare = () => {
+    if (!hasAnyRowData(rows)) {
+      window.alert('The grid is empty—enter some data first before sharing.');
+      return;
+    }
+    setShareState({
+      sourceLabel: 'Dashboard',
+      payload: {
+        title: buildDefaultDashboardTitle(),
+        ticketLinks: [],
+        rows,
+        sql: buildOrderedSql(rows),
+      },
+    });
+  };
+
+  const handleQuickDashboardExcel = () => {
+    if (!hasAnyRowData(rows)) {
+      window.alert('The grid is empty—enter some data first before exporting Excel.');
+      return;
+    }
+    exportStyledExcelXlsx({
+      title: buildDefaultDashboardTitle(),
+      ticketLinks: [],
+      rows,
+      sql: buildOrderedSql(rows),
+    });
+  };
+
+  const handleOpenHistoryShare = (batch: HistoryBatch) => {
+    setShareState({
+      sourceLabel: 'History',
+      payload: {
+        title: batch.title?.trim() || 'COLP Data Update',
+        ticketLinks: batch.ticketLinks || [],
+        rows: batch.rows || [],
+        sql: batch.sql,
+        savedAt: batch.savedAt,
+      },
+    });
+  };
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 via-slate-100 to-slate-200/70 text-slate-900">
@@ -338,12 +399,12 @@ export default function ColpWorkspace() {
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 sm:p-5">
-        {/* Live Status Strip */}
+        {/* Summary & Quick Share Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-300/80 bg-white/90 px-4 py-2.5 shadow-sm backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
-              <Activity className="h-3.5 w-3.5 animate-pulse text-indigo-600" />
-              Live Summary
+              <Activity className="h-3.5 w-3.5 text-indigo-600" />
+              Summary
             </span>
 
             <span className="h-4 w-px bg-slate-300" />
@@ -397,12 +458,30 @@ export default function ColpWorkspace() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-700">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-              </span>
+          {/* Right Quick Export & Share Actions */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={handleQuickDashboardExcel}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+              title="Download styled Excel (.xlsx) report of current dashboard data"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Export Excel
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenDashboardShare}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
+              title="Share current batch via Email, Teams, GitLab, or Excel"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share
+            </button>
+
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 sm:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               Auto-Saved
             </span>
           </div>
@@ -433,6 +512,7 @@ export default function ColpWorkspace() {
             maxHistory={MAX_HISTORY_BATCHES}
             onSaveCurrentBatch={handleSaveCurrentBatch}
             onRestoreBatch={handleRestoreBatch}
+            onShareBatch={handleOpenHistoryShare}
             onDeleteBatch={handleDeleteBatch}
             onClearHistory={handleClearHistory}
           />
@@ -446,6 +526,14 @@ export default function ColpWorkspace() {
           imageCount={countValidImageRows(rows, true)}
           onClose={() => setMetadataModalMode(null)}
           onConfirm={handleConfirmMetadataModal}
+        />
+      )}
+
+      {shareState && (
+        <ShareBatchModal
+          payload={shareState.payload}
+          sourceLabel={shareState.sourceLabel}
+          onClose={() => setShareState(null)}
         />
       )}
     </div>
