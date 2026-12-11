@@ -13,12 +13,13 @@ import {
   formatColorFileName,
 } from '@/components/ColorCodeDownloader';
 import { HistoryViewer } from '@/components/HistoryViewer';
+import { BatchMetadataModal } from '@/components/BatchMetadataModal';
 
 const STORAGE_KEY = 'colp_maintenance_rows_v1';
 const COLOR_CODE_STORAGE_KEY = 'colp_color_code_rows_v1';
 const HISTORY_STORAGE_KEY = 'colp_maintenance_history_v1';
 const IMAGE_TOGGLE_KEY = 'colp_image_extraction_enabled_v1';
-const MAX_HISTORY_BATCHES = 30;
+const MAX_HISTORY_BATCHES = 100;
 
 function hasAnyRowData(rows: ColpRow[]): boolean {
   return rows.some((r) => {
@@ -95,6 +96,7 @@ export default function ColpWorkspace() {
   const [history, setHistory] = useState<HistoryBatch[]>([]);
   const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [metadataModalMode, setMetadataModalMode] = useState<'reset' | 'save' | null>(null);
 
   // Restore saved state on mount (and clean up any existing duplicate history entries)
   useEffect(() => {
@@ -155,13 +157,20 @@ export default function ColpWorkspace() {
     }
   }, [colorCodeRows, hydrated]);
 
-  // Auto-save history batches
+  // Auto-save history batches (trims oldest entries automatically if browser storage quota is tight)
   useEffect(() => {
     if (!hydrated) return;
-    try {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore storage quota errors
+    let slice = history.slice(0, MAX_HISTORY_BATCHES);
+    while (slice.length > 0) {
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(slice));
+        break;
+      } catch {
+        slice = slice.slice(0, slice.length - 5);
+      }
+    }
+    if (history.length === 0) {
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
     }
   }, [history, hydrated]);
 
@@ -176,17 +185,34 @@ export default function ColpWorkspace() {
   }, [enableImageExtraction, hydrated]);
 
   const archiveCurrentBatch = (
-    reason: 'Reset All' | 'Manual Save'
-  ): 'empty' | 'duplicate' | 'saved' => {
+    reason: 'Reset All' | 'Manual Save',
+    title: string,
+    ticketLinks: string[]
+  ): 'empty' | 'merged' | 'saved' => {
     if (!hasAnyRowData(rows)) return 'empty';
 
     const currentSql = buildOrderedSql(rows);
     const currentFingerprint = getBatchFingerprint(rows, currentSql);
 
-    const alreadyExists = history.some(
+    const existingIdx = history.findIndex(
       (b) => getBatchFingerprint(b.rows || [], b.sql || '') === currentFingerprint
     );
-    if (alreadyExists) return 'duplicate';
+
+    if (existingIdx !== -1) {
+      // Do not duplicate identical queries—merge any new ticket links & update title on existing record
+      setHistory((prev) =>
+        prev.map((b, idx) => {
+          if (idx !== existingIdx) return b;
+          const mergedLinks = Array.from(new Set([...(b.ticketLinks || []), ...ticketLinks]));
+          return {
+            ...b,
+            title: title || b.title,
+            ticketLinks: mergedLinks,
+          };
+        })
+      );
+      return 'merged';
+    }
 
     const now = new Date();
     const formattedDateTime = now.toLocaleString('en-IN', {
@@ -201,6 +227,8 @@ export default function ColpWorkspace() {
 
     const newBatch: HistoryBatch = {
       id: `batch-${now.getTime()}`,
+      title,
+      ticketLinks,
       savedAt: formattedDateTime,
       reason,
       rowCount: rows.length,
@@ -213,28 +241,49 @@ export default function ColpWorkspace() {
     return 'saved';
   };
 
+  // Opens mandatory Title + Ticket Links modal before resetting
   const handleResetAll = () => {
-    if (
-      !window.confirm(
-        'Reset the grid? If there are new changes, your current batch will be saved to History automatically.'
-      )
-    ) {
+    if (!hasAnyRowData(rows)) {
+      localStorage.removeItem(STORAGE_KEY);
+      setRows([createEmptyRow()]);
+      setEnableImageExtraction(false);
+      setTab('entry');
       return;
     }
-    archiveCurrentBatch('Reset All');
-    localStorage.removeItem(STORAGE_KEY);
-    setRows([createEmptyRow()]);
-    setEnableImageExtraction(false);
-    setTab('entry');
+    setMetadataModalMode('reset');
   };
 
+  // Opens mandatory Title + Ticket Links modal for manual batch save
   const handleSaveCurrentBatch = () => {
-    const result = archiveCurrentBatch('Manual Save');
-    if (result === 'empty') {
+    if (!hasAnyRowData(rows)) {
       window.alert('The grid is empty—enter some data first before saving a batch.');
-    } else if (result === 'duplicate') {
-      window.alert('This exact batch is already saved in History—no duplicate was added.');
+      return;
     }
+    setMetadataModalMode('save');
+  };
+
+  const handleConfirmMetadataModal = ({
+    title,
+    ticketLinks,
+  }: {
+    title: string;
+    ticketLinks: string[];
+  }) => {
+    if (metadataModalMode === 'reset') {
+      archiveCurrentBatch('Reset All', title, ticketLinks);
+      localStorage.removeItem(STORAGE_KEY);
+      setRows([createEmptyRow()]);
+      setEnableImageExtraction(false);
+      setTab('entry');
+    } else if (metadataModalMode === 'save') {
+      const result = archiveCurrentBatch('Manual Save', title, ticketLinks);
+      if (result === 'merged') {
+        window.alert(
+          'These exact queries are already in History—updated its title & merged ticket links without creating a duplicate.'
+        );
+      }
+    }
+    setMetadataModalMode(null);
   };
 
   const handleRestoreBatch = (batch: HistoryBatch, targetTab: 'entry' | 'images') => {
@@ -297,6 +346,7 @@ export default function ColpWorkspace() {
         {tab === 'history' && (
           <HistoryViewer
             history={history}
+            maxHistory={MAX_HISTORY_BATCHES}
             onSaveCurrentBatch={handleSaveCurrentBatch}
             onRestoreBatch={handleRestoreBatch}
             onDeleteBatch={handleDeleteBatch}
@@ -304,6 +354,16 @@ export default function ColpWorkspace() {
           />
         )}
       </main>
+
+      {metadataModalMode && (
+        <BatchMetadataModal
+          mode={metadataModalMode}
+          rowCount={rows.length}
+          imageCount={countValidImageRows(rows, true)}
+          onClose={() => setMetadataModalMode(null)}
+          onConfirm={handleConfirmMetadataModal}
+        />
+      )}
     </div>
   );
 }
