@@ -48,7 +48,7 @@ export function ImageExtractor({
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
-  const fetchViaProxy = async (rewrittenUrl: string): Promise<Blob> => {
+  const fetchViaServer = async (rewrittenUrl: string): Promise<Blob> => {
     const res = await fetch('/api/proxy-image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -76,15 +76,15 @@ export function ImageExtractor({
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const blob = await fetchViaProxy(rewrittenUrl);
+      const blob = await fetchViaServer(rewrittenUrl);
       downloadFile(blob, fileName, 'image/png');
       setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Unknown error';
       setImgStatus((s) => ({ ...s, [row.id]: `FAILED: ${reason}` }));
-      if (reason.includes('403') || reason.includes('429') || reason.includes('Blocked')) {
+      if (reason.includes('403') || reason.includes('404') || reason.includes('429')) {
         setBlockWarning(
-          'The remote site blocked this IP. Wait a few minutes or switch network/IP before retrying.'
+          'The server received an error from ramtrucks.com. If Vercel’s cloud IP is blocked by Akamai, add UPSTREAM_PROXY_URL in Vercel → Settings → Environment Variables and redeploy.'
         );
       }
     }
@@ -125,7 +125,6 @@ export function ImageExtractor({
         continue;
       }
 
-      // Pace network requests so the remote site does not block the IP
       if (fetchedNetworkCount > 0 && delayMs > 0) {
         setImgStatus((s) => ({ ...s, [row.id]: `Waiting ${(delayMs / 1000).toFixed(1)}s...` }));
         await sleep(delayMs);
@@ -139,7 +138,7 @@ export function ImageExtractor({
       fetchedNetworkCount++;
 
       try {
-        const blob = await fetchViaProxy(rewrittenUrl);
+        const blob = await fetchViaServer(rewrittenUrl);
         urlCache.set(rewrittenUrl, blob);
         zip.file(zipPath, blob);
         setImgStatus((s) => ({ ...s, [row.id]: 'Downloaded' }));
@@ -150,7 +149,6 @@ export function ImageExtractor({
         failed.push(`${serial},"${folder}",${fileName},"${reason}","${rewrittenUrl}"`);
         consecutiveFailures++;
 
-        // Immediately halt if IP block is detected or 2 consecutive requests fail
         if (
           reason.includes('403') ||
           reason.includes('429') ||
@@ -159,7 +157,7 @@ export function ImageExtractor({
         ) {
           stopRequestedRef.current = true;
           setBlockWarning(
-            `Stopped automatically after "${reason}" to protect your IP from being locked out of the site.`
+            `Stopped after "${reason}". If Vercel’s datacenter IP is blocked by Akamai, set UPSTREAM_PROXY_URL in Vercel Environment Variables and redeploy.`
           );
         }
       }
@@ -223,7 +221,7 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-500">
-            Duplicate URLs are fetched once and reused across folders to minimize requests per IP.
+            Duplicate URLs are fetched once on the server and reused across folders.
           </p>
         </div>
 
@@ -248,10 +246,10 @@ export function ImageExtractor({
             disabled={imageRows.length === 0 || isZipping}
             onClick={handleExportPowerShellCsv}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
-            title="Download Enter COLP Image Details.csv for your local PowerShell script"
+            title="Download Enter COLP Image Details.csv"
           >
             <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-            Export CSV for PowerShell
+            Export CSV
           </button>
 
           {isZipping ? (
