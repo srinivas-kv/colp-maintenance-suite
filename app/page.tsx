@@ -1,9 +1,27 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, FileSpreadsheet, ImageDown, Palette, Share2, Terminal } from 'lucide-react';
-import { ActiveTab, ColorCodeRow, ColpRow, HistoryBatch } from '@/types/colp';
-import { buildOrderedSql, createEmptyRow, syncRowIdCounter } from '@/lib/colp-engine';
+import {
+  Activity,
+  FileSpreadsheet,
+  ImageDown,
+  Palette,
+  Share2,
+  Terminal,
+} from 'lucide-react';
+import {
+  ActiveTab,
+  AssistantChatMessage,
+  ColorCodeRow,
+  ColpRow,
+  HistoryBatch,
+} from '@/types/colp';
+import {
+  buildOrderedSql,
+  createEmptyRow,
+  getNextRowId,
+  syncRowIdCounter,
+} from '@/lib/colp-engine';
 import { SharePayload, exportStyledExcelXlsx } from '@/lib/share-utils';
 import { Header } from '@/components/Header';
 import { Footer } from '@/components/Footer';
@@ -15,6 +33,7 @@ import {
   createEmptyColorCodeRow,
   formatColorFileName,
 } from '@/components/ColorCodeDownloader';
+import { ColpAssistant } from '@/components/ColpAssistant';
 import { HistoryViewer } from '@/components/HistoryViewer';
 import { BatchMetadataModal } from '@/components/BatchMetadataModal';
 import { ShareBatchModal } from '@/components/ShareBatchModal';
@@ -96,6 +115,7 @@ export default function ColpWorkspace() {
   const [colorCodeRows, setColorCodeRows] = useState<ColorCodeRow[]>(() => [
     createEmptyColorCodeRow(),
   ]);
+  const [assistantMessages, setAssistantMessages] = useState<AssistantChatMessage[]>([]);
   const [history, setHistory] = useState<HistoryBatch[]>([]);
   const [enableImageExtraction, setEnableImageExtraction] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -295,6 +315,30 @@ export default function ColpWorkspace() {
     setTab(targetTab);
   };
 
+  const handleApplyAssistantRows = (incomingRows: ColpRow[], mode: 'append' | 'replace') => {
+    if (incomingRows.length === 0) return;
+
+    const cloned = incomingRows.map((r) => ({
+      ...r,
+      id: getNextRowId(),
+      updateSet: { ...(r.updateSet || {}) },
+    }));
+
+    const hasMedia = cloned.some(
+      (r) => (r.customCdnPath?.trim() ?? '') !== '' || r.t1ImageUrl.trim() !== ''
+    );
+    if (hasMedia) {
+      setEnableImageExtraction(true);
+    }
+
+    setRows((prev) => {
+      if (mode === 'replace' || !hasAnyRowData(prev)) {
+        return cloned;
+      }
+      return [...prev, ...cloned];
+    });
+  };
+
   const handleDeleteBatch = (id: string) => {
     setHistory((prev) => prev.filter((b) => b.id !== id));
   };
@@ -459,7 +503,7 @@ export default function ColpWorkspace() {
             )}
           </div>
 
-          {/* Right Quick Export & Share Actions */}
+          {/* Right Quick Actions */}
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
             <button
               type="button"
@@ -521,6 +565,15 @@ export default function ColpWorkspace() {
       </main>
 
       <Footer />
+
+      {/* Floating COLP Assistant Robot Chatbot */}
+      <ColpAssistant
+        currentRows={rows}
+        messages={assistantMessages}
+        setMessages={setAssistantMessages}
+        onApplyRows={handleApplyAssistantRows}
+        onOpenGrid={() => setTab('entry')}
+      />
 
       {metadataModalMode && (
         <BatchMetadataModal

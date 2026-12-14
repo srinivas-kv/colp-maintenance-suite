@@ -45,6 +45,28 @@ export interface HistoryBatch {
     rows: ColpRow[];
 }
 
+export interface AssistantAttachment {
+    id: string;
+    name: string;
+    mimeType: string;
+    base64: string;
+    previewUrl: string;
+}
+
+export interface AssistantChatMessage {
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    timestamp: string;
+    images?: AssistantAttachment[];
+    rows?: ColpRow[];
+    sql?: string;
+    notes?: string[];
+    modelUsed?: string;
+    appliedMode?: 'append' | 'replace' | null;
+    error?: boolean;
+}
+
 export const MAKES = ['RAM', 'JEEP', 'CHRYSLER', 'DODGE', 'FIAT', 'ALFA ROMEO'];
 
 export const TABLE_COLUMNS: Record<TableName, (keyof ColpRow)[]> = {

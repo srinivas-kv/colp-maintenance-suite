@@ -8,7 +8,7 @@ export function Footer() {
       {/* Matching Flowing Top Accent Hairline */}
       <div className="animate-gradient-flow h-[2px] w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-violet-500 opacity-85" />
 
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-5 py-4">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-5 py-4 pb-20 lg:pb-4 lg:pr-64">
         {/* Left: Product Stamp */}
         <div className="flex items-center gap-2.5">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 via-blue-600 to-cyan-400 text-white shadow-sm shadow-cyan-500/20">
@@ -27,7 +27,7 @@ export function Footer() {
           </div>
         </div>
 
-        {/* Right: Impressive Developer Signature Pill */}
+        {/* Center-Right: Developer Signature Pill (Clear of Floating Assistant) */}
         <div className="group relative inline-flex items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/90 px-4 py-2 shadow-inner transition-all duration-300 hover:border-cyan-400/45 hover:bg-slate-900 hover:shadow-[0_0_24px_-6px_rgba(34,211,238,0.4)]">
           <Sparkles className="h-3.5 w-3.5 text-cyan-400 transition-transform duration-300 group-hover:rotate-12 group-hover:scale-110" />
 
