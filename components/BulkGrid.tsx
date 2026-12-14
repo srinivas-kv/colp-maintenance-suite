@@ -1023,7 +1023,7 @@ export function BulkGrid({
                                   col.key === 'customCdnPath'
                                     ? '/content/dam/.../folder or image.png'
                                     : col.key === 'color_code' && isImageOnlyMode
-                                    ? 'e.g. PR6 or fronthero'
+                                    ? 'e.g. PR6'
                                     : col.key === 't1ImageUrl'
                                     ? 'https://...'
                                     : undefined
