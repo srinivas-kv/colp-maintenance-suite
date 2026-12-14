@@ -36,6 +36,7 @@ export interface ColpRow {
 export interface HistoryBatch {
     id: string;
     title?: string;
+    authorName?: string;
     ticketLinks?: string[];
     savedAt: string;
     reason: 'Reset All' | 'Manual Save';

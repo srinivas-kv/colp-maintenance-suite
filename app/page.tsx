@@ -209,6 +209,7 @@ export default function ColpWorkspace() {
   const archiveCurrentBatch = (
     reason: 'Reset All' | 'Manual Save',
     title: string,
+    authorName: string,
     ticketLinks: string[]
   ): 'empty' | 'merged' | 'saved' => {
     if (!hasAnyRowData(rows)) return 'empty';
@@ -228,6 +229,7 @@ export default function ColpWorkspace() {
           return {
             ...b,
             title: title || b.title,
+            authorName: authorName || b.authorName,
             ticketLinks: mergedLinks,
           };
         })
@@ -249,6 +251,7 @@ export default function ColpWorkspace() {
     const newBatch: HistoryBatch = {
       id: `batch-${now.getTime()}`,
       title,
+      authorName,
       ticketLinks,
       savedAt: formattedDateTime,
       reason,
@@ -283,22 +286,24 @@ export default function ColpWorkspace() {
 
   const handleConfirmMetadataModal = ({
     title,
+    authorName,
     ticketLinks,
   }: {
     title: string;
+    authorName: string;
     ticketLinks: string[];
   }) => {
     if (metadataModalMode === 'reset') {
-      archiveCurrentBatch('Reset All', title, ticketLinks);
+      archiveCurrentBatch('Reset All', title, authorName, ticketLinks);
       localStorage.removeItem(STORAGE_KEY);
       setRows([createEmptyRow()]);
       setEnableImageExtraction(false);
       setTab('entry');
     } else if (metadataModalMode === 'save') {
-      const result = archiveCurrentBatch('Manual Save', title, ticketLinks);
+      const result = archiveCurrentBatch('Manual Save', title, authorName, ticketLinks);
       if (result === 'merged') {
         window.alert(
-          'These exact queries are already in History—updated its title & merged ticket links without creating a duplicate.'
+          'These exact queries are already in History—updated its title, author & merged ticket links without creating a duplicate.'
         );
       }
     }

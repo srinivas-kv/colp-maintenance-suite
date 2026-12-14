@@ -18,12 +18,15 @@ import {
   Search,
   Share2,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { HistoryBatch } from '@/types/colp';
 import { downloadFile } from '@/lib/colp-engine';
 import { exportStyledExcelXlsx } from '@/lib/share-utils';
 import { extractTicketBadge, normalizeTicketUrl } from '@/components/BatchMetadataModal';
+
+type NullableString = string | null;
 
 interface HistoryViewerProps {
   history: HistoryBatch[];
@@ -38,6 +41,7 @@ interface HistoryViewerProps {
 function buildSearchableText(batch: HistoryBatch): string {
   const parts: string[] = [
     batch.title || '',
+    batch.authorName || '',
     batch.savedAt || '',
     batch.reason || '',
     batch.sql || '',
@@ -77,8 +81,8 @@ export function HistoryViewer({
   onClearHistory,
 }: HistoryViewerProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<NullableString>(null);
+  const [copiedId, setCopiedId] = useState<NullableString>(null);
 
   const filteredBatches = useMemo(() => {
     const terms = searchQuery
@@ -143,7 +147,7 @@ export function HistoryViewer({
                 Batch History ({history.length} / {maxHistory} Saved)
               </h2>
               <p className="text-xs text-slate-600">
-                Automatically saved with title &amp; ticket links before every{' '}
+                Automatically saved with title, author &amp; ticket links before every{' '}
                 <strong>Reset All</strong>. Restore, export to styled Excel, or share via Email &amp;
                 Teams anytime.
               </p>
@@ -178,7 +182,7 @@ export function HistoryViewer({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by ticket number (e.g. 2097, #2103), title, model, color code, or any word in SQL..."
+              placeholder="Search by ticket number (e.g. 2097, #2103), title, author name, model, color code, or SQL..."
               className="w-full rounded-xl border-2 border-slate-300 bg-slate-50/70 py-2.5 pl-10 pr-9 text-xs font-medium text-slate-900 outline-none transition focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
             />
             {searchQuery && (
@@ -208,7 +212,7 @@ export function HistoryViewer({
           <h3 className="text-sm font-bold text-slate-800">No Saved History Yet</h3>
           <p className="mt-1 text-xs text-slate-500">
             Save a batch manually or click <strong>Reset All</strong> to archive your queries with
-            their title and ticket links.
+            their title, author name, and ticket links.
           </p>
         </div>
       ) : filteredBatches.length === 0 ? (
@@ -218,7 +222,8 @@ export function HistoryViewer({
             No batches matched &ldquo;{searchQuery}&rdquo;
           </h3>
           <p className="mt-1 text-xs text-slate-500">
-            Try searching a different ticket number, model name, color code, or keyword.
+            Try searching a different ticket number, author name, model name, color code, or
+            keyword.
           </p>
           <button
             onClick={() => setSearchQuery('')}
@@ -240,7 +245,7 @@ export function HistoryViewer({
                 className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-sm transition hover:border-indigo-300 hover:shadow-md"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
-                  {/* Left: Batch Info, Title & Ticket Links */}
+                  {/* Left: Batch Info, Title, Author & Ticket Links */}
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-lg bg-slate-900 px-2.5 py-0.5 font-mono text-xs font-bold text-white">
@@ -263,6 +268,13 @@ export function HistoryViewer({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {batch.authorName?.trim() && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-violet-300 bg-violet-50 px-2.5 py-0.5 text-[11px] font-bold text-violet-900">
+                          <User className="h-3 w-3 text-violet-600" />
+                          {batch.authorName.trim()}
+                        </span>
+                      )}
+
                       <span className="inline-flex items-center gap-1 font-medium text-slate-600">
                         <Clock className="h-3.5 w-3.5 text-slate-400" />
                         {batch.savedAt}

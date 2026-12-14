@@ -10,16 +10,21 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
+
+type NullableString = string | null;
 
 interface BatchMetadataModalProps {
   mode: 'reset' | 'save';
   rowCount: number;
   imageCount: number;
   onClose: () => void;
-  onConfirm: (data: { title: string; ticketLinks: string[] }) => void;
+  onConfirm: (data: { title: string; authorName: string; ticketLinks: string[] }) => void;
 }
+
+const AUTHOR_STORAGE_KEY = 'colp_last_author_name_v1';
 
 export function normalizeTicketUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -33,7 +38,9 @@ export function normalizeTicketUrl(raw: string): string {
 
 export function extractTicketBadge(link: string): string {
   const trimmed = link.trim();
-  const workItemMatch = trimmed.match(/(?:work_items|issues|browse|tickets|pull|merge_requests)\/([A-Za-z0-9_-]+)/i);
+  const workItemMatch = trimmed.match(
+    /(?:work_items|issues|browse|tickets|pull|merge_requests)\/([A-Za-z0-9_-]+)/i
+  );
   if (workItemMatch) {
     const id = workItemMatch[1];
     return /^\d+$/.test(id) ? `#${id}` : id;
@@ -68,8 +75,18 @@ export function BatchMetadataModal({
   onConfirm,
 }: BatchMetadataModalProps) {
   const [title, setTitle] = useState('');
+  const [authorName, setAuthorName] = useState('');
   const [links, setLinks] = useState<string[]>(['']);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<NullableString>(null);
+
+  useEffect(() => {
+    try {
+      const savedAuthor = localStorage.getItem(AUTHOR_STORAGE_KEY);
+      if (savedAuthor) setAuthorName(savedAuthor);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -122,14 +139,24 @@ export function BatchMetadataModal({
   );
   const invalidLinksCount = nonEmptyLinks.filter((l) => !isValidLink(l)).length;
 
-  const canSubmit = title.trim().length > 0 && validLinks.length > 0 && invalidLinksCount === 0;
+  const canSubmit =
+    title.trim().length > 0 &&
+    authorName.trim().length > 0 &&
+    validLinks.length > 0 &&
+    invalidLinksCount === 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTitle = title.trim();
+    const cleanAuthor = authorName.trim();
 
     if (!cleanTitle) {
-      setError('Please enter a Title for these queries before continuing.');
+      setError('Please enter a Query Title before continuing.');
+      return;
+    }
+
+    if (!cleanAuthor) {
+      setError('Please enter the Author Name before continuing.');
       return;
     }
 
@@ -145,7 +172,13 @@ export function BatchMetadataModal({
       return;
     }
 
-    onConfirm({ title: cleanTitle, ticketLinks: validLinks });
+    try {
+      localStorage.setItem(AUTHOR_STORAGE_KEY, cleanAuthor);
+    } catch {
+      // Ignore storage error
+    }
+
+    onConfirm({ title: cleanTitle, authorName: cleanAuthor, ticketLinks: validLinks });
   };
 
   const isReset = mode === 'reset';
@@ -176,7 +209,8 @@ export function BatchMetadataModal({
                 {isReset ? 'Save Batch Details Before Reset All' : 'Save Current Batch to History'}
               </h2>
               <p className="text-[11px] text-slate-400">
-                {rowCount} rows · {imageCount} images · Title &amp; Ticket Link are mandatory
+                {rowCount} rows · {imageCount} images · Title, Author Name &amp; Ticket Link are
+                mandatory
               </p>
             </div>
           </div>
@@ -191,24 +225,44 @@ export function BatchMetadataModal({
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          {/* Mandatory Query Title */}
-          <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
-              <FileText className="h-3.5 w-3.5 text-indigo-600" />
-              <span>Query Title</span>
-              <span className="text-rose-600">*</span>
-            </label>
-            <input
-              autoFocus
-              type="text"
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder="e.g. 2027 Ram ProMaster City Color & DriveType Mismatch"
-              className="w-full rounded-xl border-2 border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 outline-none transition focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
-            />
+          {/* Mandatory Query Title & Author Name */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <FileText className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Query Title</span>
+                <span className="text-rose-600">*</span>
+              </label>
+              <input
+                autoFocus
+                type="text"
+                value={title}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="e.g. 2027 Ram ProMaster Color Update"
+                className="w-full rounded-xl border-2 border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 outline-none transition focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <User className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Author Name</span>
+                <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="text"
+                value={authorName}
+                onChange={(e) => {
+                  setAuthorName(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Enter your name"
+                className="w-full rounded-xl border-2 border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 outline-none transition focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
+              />
+            </div>
           </div>
 
           {/* Mandatory Multiple Ticket Links */}
