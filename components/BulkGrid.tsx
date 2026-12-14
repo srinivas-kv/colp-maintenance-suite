@@ -80,6 +80,7 @@ interface JumpSection {
 }
 
 const COLOR_DICT_STORAGE_KEY = 'colp_color_code_dictionary_v1';
+const DUPLICATE_MULTIPLIERS = Array.from({ length: 15 }, (_, i) => i + 1);
 
 const JUMP_SECTIONS: JumpSection[] = [
   {
@@ -179,6 +180,9 @@ export function BulkGrid({
   const [colorDict, setColorDict] = useState<ColorDictionary>({});
   const [dictLoaded, setDictLoaded] = useState(false);
 
+  // Duplicate multiplier popover (x1 to x15)
+  const [showDuplicateMenu, setShowDuplicateMenu] = useState(false);
+
   // Excel-style multi-cell selection state (r = actual index in `rows`, c = index in `visibleCols`)
   const [selAnchor, setSelAnchor] = useState<NullableCellCoord>(null);
   const [selFocus, setSelFocus] = useState<NullableCellCoord>(null);
@@ -194,6 +198,7 @@ export function BulkGrid({
   const tableRef = useRef<NullableTable>(null);
   const scrollRef = useRef<NullableDiv>(null);
   const dropdownMenuRef = useRef<NullableDiv>(null);
+  const duplicateMenuRef = useRef<NullableDiv>(null);
 
   const isImageOnlyMode = tableFilter === 'IMAGE_ONLY';
 
@@ -224,6 +229,25 @@ export function BulkGrid({
       // Ignore storage quota errors
     }
   }, [colorDict, dictLoaded]);
+
+  // Close Duplicate multiplier menu on outside click or Escape
+  useEffect(() => {
+    if (!showDuplicateMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (duplicateMenuRef.current && !duplicateMenuRef.current.contains(e.target as Node)) {
+        setShowDuplicateMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDuplicateMenu(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [showDuplicateMenu]);
 
   const recordColorEntry = useCallback(
     (rawCode: string, rawDesc?: string, rawType?: string) => {
@@ -258,7 +282,6 @@ export function BulkGrid({
         return colorDict[code];
       }
 
-      // Fallback: check other rows currently in the grid
       let foundDesc = '';
       let foundType = '';
       for (const r of currentRowsList) {
@@ -506,7 +529,6 @@ export function BulkGrid({
   };
 
   const handleGridScroll = useCallback(() => {
-    // Close any open portaled dropdown when scrolling so it never floats over another column
     setOpenDropdown(null);
 
     const container = scrollRef.current;
@@ -677,7 +699,6 @@ export function BulkGrid({
         updated.base_price = formatBasePrice(clean);
       } else if (key === 'color_code') {
         updated.color_code = clean;
-        // Auto-fill ONLY color_description and color_type from learned Color Code dictionary
         if (!isImageOnlyMode && clean.trim() !== '') {
           const matched = lookupColorEntry(clean, allRowsSnapshot);
           if (matched) {
@@ -898,7 +919,6 @@ export function BulkGrid({
 
       const effectivePatch: Partial<ColpRow> = { ...patch };
 
-      // 1. User entered/changed `color_code`: auto-fill ONLY `color_description` & `color_type` if known
       if (typeof patch.color_code === 'string' && !isImageOnlyMode) {
         const cleanCode = patch.color_code.trim();
         if (cleanCode !== '') {
@@ -911,13 +931,11 @@ export function BulkGrid({
               effectivePatch.color_type = matched.color_type;
             }
           } else if (targetRow.color_description.trim() || targetRow.color_type.trim()) {
-            // New color code entered on a row that already has description/type -> record it
             recordColorEntry(cleanCode, targetRow.color_description, targetRow.color_type);
           }
         }
       }
 
-      // 2. User entered/changed `color_description` or `color_type`: record for this `color_code`
       const activeCode = (
         typeof effectivePatch.color_code === 'string'
           ? effectivePatch.color_code
@@ -947,7 +965,6 @@ export function BulkGrid({
         if (r.id === id) {
           return { ...r, ...effectivePatch };
         }
-        // Also fill blank description/type on sibling rows with the same `color_code`
         if (
           activeCode &&
           editedDescOrType &&
@@ -1028,22 +1045,35 @@ export function BulkGrid({
     setRows((prev) => [...prev, ...added]);
   };
 
-  const handleDuplicateSelected = () => {
+  const handleDuplicateSelected = (multiplier = 1) => {
+    const count = Math.max(1, Math.min(15, multiplier));
     const visibleFilteredRows = filteredRowEntries.map((e) => e.row);
     const targets =
       selectedIds.size > 0
-        ? visibleFilteredRows.filter((r) => selectedIds.has(r.id))
+        ? rows.filter((r) => selectedIds.has(r.id))
         : visibleFilteredRows;
-    const clones = targets.map((r) => ({
-      ...r,
-      id: getNextRowId(),
-      updateSet: { ...r.updateSet },
-    }));
+
+    if (targets.length === 0) return;
+
+    const clones: ColpRow[] = [];
+    for (let i = 0; i < count; i++) {
+      for (const r of targets) {
+        clones.push({
+          ...r,
+          id: getNextRowId(),
+          updateSet: { ...r.updateSet },
+        });
+      }
+    }
+
     setRows((prev) => [...prev, ...clones]);
+    setShowDuplicateMenu(false);
   };
 
   const activeColLabel = selAnchor ? visibleCols[selAnchor.c]?.label || '' : '';
   const learnedColorCount = Object.keys(colorDict).length;
+  const duplicateTargetCount =
+    selectedIds.size > 0 ? selectedIds.size : filteredRowEntries.length;
 
   const tableFilterPills: {
     id: RowTableFilterMode;
@@ -1118,13 +1148,59 @@ export function BulkGrid({
             +5
           </button>
 
-          <button
-            onClick={handleDuplicateSelected}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'Visible'}
-          </button>
+          {/* Split Duplicate Button with x1 to x15 Multiplier Menu */}
+          <div ref={duplicateMenuRef} className="relative inline-flex rounded-xl shadow-xs">
+            <button
+              type="button"
+              onClick={() => handleDuplicateSelected(1)}
+              title="Duplicate selected row(s) once (x1)"
+              className="inline-flex items-center gap-1.5 rounded-l-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'Visible'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowDuplicateMenu((v) => !v)}
+              title="Choose duplicate count (x1 to x15)"
+              className={`inline-flex items-center gap-0.5 rounded-r-xl border border-l-0 px-2 py-1.5 text-xs font-bold transition ${
+                showDuplicateMenu
+                  ? 'border-indigo-500 bg-indigo-600 text-white'
+                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700'
+              }`}
+            >
+              <span className="font-mono text-[10px]">x1..15</span>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+
+            {showDuplicateMenu && (
+              <div className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-2xl border-2 border-indigo-300 bg-white p-2.5 shadow-2xl shadow-slate-950/25">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-1.5 px-1">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Duplicate {duplicateTargetCount} row{duplicateTargetCount === 1 ? '' : 's'}
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-indigo-600">x1 – x15</span>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1">
+                  {DUPLICATE_MULTIPLIERS.map((mult) => (
+                    <button
+                      key={mult}
+                      type="button"
+                      onClick={() => handleDuplicateSelected(mult)}
+                      title={`Duplicate ${duplicateTargetCount} row(s) ${mult} time${
+                        mult === 1 ? '' : 's'
+                      } (+${duplicateTargetCount * mult} rows)`}
+                      className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-center font-mono text-xs font-bold text-slate-800 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white"
+                    >
+                      x{mult}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             onClick={() => {
@@ -1454,7 +1530,6 @@ export function BulkGrid({
                           const isDropdownOpen =
                             openDropdown?.r === actualIdx && openDropdown?.c === cIdx;
 
-                          // Always use 100% opaque backgrounds on pinned cells so scrolling text never bleeds through
                           let cellHighlight = '';
                           if (cellSelected && selectedCellCount > 1) {
                             cellHighlight = anchor
@@ -1737,7 +1812,7 @@ export function BulkGrid({
         </div>
       </div>
 
-      {/* Portaled Dropdown Menu (renders above all sticky/pinned headers and never clips) */}
+      {/* Portaled Dropdown Menu (renders above sticky/pinned headers) */}
       {openDropdown &&
         typeof document !== 'undefined' &&
         createPortal(
