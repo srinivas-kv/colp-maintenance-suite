@@ -148,10 +148,30 @@ export function BulkGrid({
   };
 
   const visibleCols = useMemo(() => {
+    if (tableFilter === 'IMAGE_ONLY') {
+      return [
+        {
+          key: 'customCdnPath' as const,
+          label: 'CDN Path',
+          width: 'min-w-[360px] w-[360px]',
+          pxWidth: 360,
+        },
+        {
+          key: 'color_code' as const,
+          label: 'Image Name',
+          width: 'min-w-[200px] w-[200px]',
+          pxWidth: 200,
+        },
+        {
+          key: 't1ImageUrl' as const,
+          label: 'T1 Image URL',
+          width: 'min-w-[360px] w-[360px]',
+          pxWidth: 360,
+        },
+      ];
+    }
+
     return GRID_COLS.filter((c) => {
-      if (tableFilter === 'IMAGE_ONLY') {
-        return c.key === 'customCdnPath' || c.key === 't1ImageUrl';
-      }
       if (!enableImageExtraction && (c.key === 'customCdnPath' || c.key === 't1ImageUrl')) {
         return false;
       }
@@ -196,7 +216,7 @@ export function BulkGrid({
     const widths: Record<string, number> = {};
     for (const col of visibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
-        widths[col.key] = isImageOnlyMode ? 480 : col.pxWidth;
+        widths[col.key] = isImageOnlyMode ? 420 : col.pxWidth;
         continue;
       }
 
@@ -680,7 +700,7 @@ export function BulkGrid({
             title={
               isImageOnlyMode
                 ? 'Switch back to All Columns (SQL + Images)'
-                : 'Switch to Image-Only Grid (CDN Path + T1 URL only, no SQL)'
+                : 'Switch to Image-Only Grid (CDN Path, Image Name & T1 URL only, no SQL)'
             }
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
               isImageOnlyMode
@@ -736,9 +756,10 @@ export function BulkGrid({
       {isImageOnlyMode && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2 text-xs text-cyan-950">
           <span>
-            <strong>Image-Only Mode:</strong> Enter or paste <strong>CDN Path</strong> and{' '}
-            <strong>T1 Image URL</strong> rows below—no SQL queries will be generated, and you can
-            download them in the <strong>Vehicle Images</strong> tab.
+            <strong>Image-Only Mode:</strong> Enter or paste <strong>CDN Path</strong>,{' '}
+            <strong>Image Name</strong>, and <strong>T1 Image URL</strong> rows below—no SQL
+            queries will be generated, and you can download them in the{' '}
+            <strong>Vehicle Images</strong> tab.
           </span>
           <span className="font-mono text-[11px] font-bold text-cyan-800">
             {validImageRowsCount} image(s) queued
@@ -1000,7 +1021,9 @@ export function BulkGrid({
                                 value={val}
                                 placeholder={
                                   col.key === 'customCdnPath'
-                                    ? '/content/dam/.../image.png'
+                                    ? '/content/dam/.../folder or image.png'
+                                    : col.key === 'color_code' && isImageOnlyMode
+                                    ? 'e.g. PR6 or fronthero'
                                     : col.key === 't1ImageUrl'
                                     ? 'https://...'
                                     : undefined
