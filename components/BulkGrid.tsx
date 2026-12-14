@@ -1734,6 +1734,20 @@ export function BulkGrid({
                   const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
                   const isEven = displayIdx % 2 === 1;
 
+                  // Detect when Trim name changes from the previous row to draw a crisp dark divider line
+                  const prevRow =
+                    displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
+                  const currTrim = row.trim_desc.trim().toLowerCase();
+                  const prevTrim = prevRow ? prevRow.trim_desc.trim().toLowerCase() : '';
+                  const isTrimChange =
+                    !isImageOnlyMode &&
+                    displayIdx > 0 &&
+                    currTrim !== '' &&
+                    currTrim !== prevTrim;
+
+                  const trimDividerClass =
+                    isTrimChange && !isRowPinned ? 'border-t-2 border-t-slate-800' : '';
+
                   const rowBaseBg = isRowChecked
                     ? 'bg-sky-50'
                     : isRowPinned
@@ -1776,7 +1790,7 @@ export function BulkGrid({
                           }}
                           className={`sticky ${
                             isRowPinned ? 'z-30' : 'z-20'
-                          } ${rowBottomBorder} border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
+                          } ${trimDividerClass} ${rowBottomBorder} border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
                             isRowChecked
                               ? 'border-l-4 border-l-sky-500'
                               : isRowPinned
@@ -1798,7 +1812,7 @@ export function BulkGrid({
                           }}
                           className={`sticky ${
                             isRowPinned ? 'z-30' : 'z-20'
-                          } ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
+                          } ${trimDividerClass} ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
                             activePinnedColCount === 0
                               ? 'border-r-2 border-r-slate-300'
                               : 'border-r border-slate-300'
@@ -1903,7 +1917,7 @@ export function BulkGrid({
                                   setSelFocus({ r: actualIdx, c: cIdx });
                                 }
                               }}
-                              className={`${stickyCellZ} ${rowBottomBorder} p-0 ${cellHighlight} ${
+                              className={`${stickyCellZ} ${trimDividerClass} ${rowBottomBorder} p-0 ${cellHighlight} ${
                                 isFrozenCol
                                   ? isLastFrozenCol
                                     ? 'border-r-2 border-r-indigo-400 shadow-[4px_0_10px_-2px_rgba(15,23,42,0.2)]'
