@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
+  ArrowRightToLine,
   BookmarkCheck,
   Camera,
   ChevronDown,
@@ -182,7 +183,7 @@ export function BulkGrid({
   const [pinnedRowIds, setPinnedRowIds] = useState<string[]>([]);
   const [pinsLoaded, setPinsLoaded] = useState(false);
 
-  // Viewport & header dimensions for responsive sticky capping and row pinning
+  // Viewport & header dimensions for responsive sticky sizing and row pinning
   const [viewportWidth, setViewportWidth] = useState<number>(1360);
   const [headerHeight, setHeaderHeight] = useState<number>(44);
   const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
@@ -588,12 +589,23 @@ export function BulkGrid({
     );
   }, [visibleCols]);
 
-  // Auto-calculate column widths to fit full text (except CDN Path & T1 Image URL)
-  const colWidths = useMemo(() => {
-    const widths: Record<string, number> = {};
+  // Active pinned columns (preserved in state even when Image-Only view hides them)
+  const effectivePinnedCols = useMemo(() => {
+    return isImageOnlyMode ? [] : pinnedCols;
+  }, [isImageOnlyMode, pinnedCols]);
+
+  // Calculate column widths AND keep EVERY pinned column sticky while guaranteeing >= 340px on the right for scrolling to the last columns
+  const {
+    colWidths,
+    stickyLeftOffsets,
+    totalFrozenWidth,
+    lastFrozenColKey,
+    activePinnedColCount,
+  } = useMemo(() => {
+    const rawWidths: Record<string, number> = {};
     for (const col of visibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
-        widths[col.key] = isImageOnlyMode ? 420 : col.pxWidth;
+        rawWidths[col.key] = isImageOnlyMode ? 420 : col.pxWidth;
         continue;
       }
 
@@ -606,55 +618,46 @@ export function BulkGrid({
       }
 
       const contentWidth = Math.ceil(maxContentLen * 8.5 + 42);
-      widths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
+      rawWidths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
     }
-    return widths;
-  }, [visibleCols, rows, isImageOnlyMode]);
 
-  // Active pinned columns (preserved in state even when Image-Only view hides them)
-  const effectivePinnedCols = useMemo(() => {
-    return isImageOnlyMode ? [] : pinnedCols;
-  }, [isImageOnlyMode, pinnedCols]);
-
-  // Compute sticky left offsets capped to ~62% of viewport width so remaining columns stay scrollable
-  const {
-    stickyLeftOffsets,
-    totalFrozenWidth,
-    lastFrozenColKey,
-    frozenPinnedCount,
-    overflowPinnedCount,
-  } = useMemo(() => {
-    const offsets: Record<string, number> = {};
     const baseLeft = 100; // Checkbox (44px) + Row# & Pin (56px)
-    const maxFrozenWidth = Math.max(280, Math.floor(viewportWidth * 0.62));
+    const activePinnedVisible = visibleCols.filter((c) => effectivePinnedCols.includes(c.key));
+    const totalNaturalPinnedW = activePinnedVisible.reduce(
+      (sum, c) => sum + (rawWidths[c.key] ?? c.pxWidth),
+      0
+    );
 
+    // Reserve at least 340px on the right so the last columns can always scroll into full view
+    const maxAllowedPinnedArea = Math.max(240, viewportWidth - baseLeft - 340);
+    const scaleRatio =
+      totalNaturalPinnedW > maxAllowedPinnedArea && totalNaturalPinnedW > 0
+        ? maxAllowedPinnedArea / totalNaturalPinnedW
+        : 1;
+
+    const finalWidths: Record<string, number> = { ...rawWidths };
+    const offsets: Record<string, number> = {};
     let currentLeft = baseLeft;
     let lastKey = '';
-    let frozenCount = 0;
-    let overflowCount = 0;
 
     for (const col of visibleCols) {
       if (!effectivePinnedCols.includes(col.key)) continue;
-      const w = colWidths[col.key] ?? col.pxWidth;
-
-      if (frozenCount === 0 || currentLeft + w <= maxFrozenWidth) {
-        offsets[col.key] = currentLeft;
-        currentLeft += w;
-        lastKey = col.key;
-        frozenCount++;
-      } else {
-        overflowCount++;
-      }
+      const naturalW = rawWidths[col.key] ?? col.pxWidth;
+      const w = scaleRatio < 1 ? Math.max(82, Math.floor(naturalW * scaleRatio)) : naturalW;
+      finalWidths[col.key] = w;
+      offsets[col.key] = currentLeft;
+      currentLeft += w;
+      lastKey = col.key;
     }
 
     return {
+      colWidths: finalWidths,
       stickyLeftOffsets: offsets,
       totalFrozenWidth: currentLeft,
       lastFrozenColKey: lastKey,
-      frozenPinnedCount: frozenCount,
-      overflowPinnedCount: overflowCount,
+      activePinnedColCount: activePinnedVisible.length,
     };
-  }, [visibleCols, effectivePinnedCols, colWidths, viewportWidth]);
+  }, [visibleCols, effectivePinnedCols, rows, isImageOnlyMode, viewportWidth]);
 
   const togglePinColumn = (colKey: string) => {
     setOpenDropdown(null);
@@ -704,6 +707,13 @@ export function BulkGrid({
         return;
       }
     }
+  };
+
+  const scrollToLastColumn = () => {
+    setOpenDropdown(null);
+    const container = scrollRef.current;
+    if (!container) return;
+    container.scrollTo({ left: container.scrollWidth, behavior: 'smooth' });
   };
 
   const handleGridScroll = useCallback(() => {
@@ -1510,7 +1520,7 @@ export function BulkGrid({
           </button>
         </div>
 
-        {/* Section Jump Pills */}
+        {/* Section Jump Pills + Last Column Jump */}
         {!isImageOnlyMode && (
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
             <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 2xl:inline-flex">
@@ -1534,6 +1544,15 @@ export function BulkGrid({
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={scrollToLastColumn}
+              title="Scroll horizontally to the last column on the right"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-white hover:text-indigo-900"
+            >
+              <span>End</span>
+              <ArrowRightToLine className="h-3 w-3" />
+            </button>
           </div>
         )}
       </div>
@@ -1634,7 +1653,7 @@ export function BulkGrid({
                 <th
                   style={{ left: 44 }}
                   className={`sticky top-0 z-50 border-b-2 bg-slate-900 px-2 py-3 min-w-[56px] w-[56px] text-center text-slate-300 ${
-                    frozenPinnedCount === 0
+                    activePinnedColCount === 0
                       ? 'border-r-2 border-r-slate-600'
                       : 'border-r border-slate-700'
                   }`}
@@ -1643,8 +1662,7 @@ export function BulkGrid({
                 </th>
                 {visibleCols.map((col) => {
                   const isPinned = effectivePinnedCols.includes(col.key);
-                  const isFrozenSticky = stickyLeftOffsets[col.key] !== undefined;
-                  const isLastFrozen = isFrozenSticky && col.key === lastFrozenColKey;
+                  const isLastFrozen = isPinned && col.key === lastFrozenColKey;
                   const w = colWidths[col.key] ?? col.pxWidth;
                   return (
                     <th
@@ -1653,34 +1671,29 @@ export function BulkGrid({
                       style={{
                         minWidth: w,
                         width: w,
-                        ...(isFrozenSticky ? { left: stickyLeftOffsets[col.key] } : {}),
+                        maxWidth: isPinned ? w : undefined,
+                        ...(isPinned ? { left: stickyLeftOffsets[col.key] } : {}),
                       }}
                       className={`sticky top-0 border-b-2 px-3 py-3 text-left whitespace-nowrap ${
-                        isFrozenSticky
+                        isPinned
                           ? `z-50 bg-indigo-950 text-cyan-200 ${
                               isLastFrozen
                                 ? 'border-r-2 border-r-cyan-400 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.45)]'
                                 : 'border-r border-indigo-800'
                             }`
-                          : isPinned
-                          ? 'z-40 border-r border-slate-700 bg-indigo-950/90 text-cyan-200'
                           : 'z-40 border-r border-slate-700 bg-slate-900'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span>{col.label}</span>
+                      <div className="flex items-center justify-between gap-1.5 overflow-hidden">
+                        <span className="truncate" title={col.label}>
+                          {col.label}
+                        </span>
                         {!isImageOnlyMode && (
                           <button
                             type="button"
                             onClick={() => togglePinColumn(col.key)}
-                            title={
-                              isPinned
-                                ? isFrozenSticky
-                                  ? 'Unpin column'
-                                  : 'Pinned (scrollable due to screen width limit) — click to unpin'
-                                : 'Pin column to left'
-                            }
-                            className={`rounded p-1 transition ${
+                            title={isPinned ? 'Unpin column' : 'Pin column to left'}
+                            className={`shrink-0 rounded p-1 transition ${
                               isPinned
                                 ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
                                 : 'text-slate-400 hover:bg-slate-700 hover:text-white'
@@ -1786,7 +1799,7 @@ export function BulkGrid({
                           className={`sticky ${
                             isRowPinned ? 'z-30' : 'z-20'
                           } ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
-                            frozenPinnedCount === 0
+                            activePinnedColCount === 0
                               ? 'border-r-2 border-r-slate-300'
                               : 'border-r border-slate-300'
                           }`}
@@ -1815,7 +1828,7 @@ export function BulkGrid({
                         </td>
                         {visibleCols.map((col, cIdx) => {
                           const val = String(row[col.key] ?? '');
-                          const isFrozenCol = stickyLeftOffsets[col.key] !== undefined;
+                          const isFrozenCol = effectivePinnedCols.includes(col.key);
                           const isLastFrozenCol = isFrozenCol && col.key === lastFrozenColKey;
                           const w = colWidths[col.key] ?? col.pxWidth;
                           const cellSelected = isCellSelected(actualIdx, cIdx);
@@ -1866,6 +1879,7 @@ export function BulkGrid({
                               style={{
                                 minWidth: w,
                                 width: w,
+                                maxWidth: isFrozenCol ? w : undefined,
                                 ...(isFrozenCol ? { left: stickyLeftOffsets[col.key] } : {}),
                                 ...(isRowPinned ? { top: pinnedRowTop } : {}),
                               }}
@@ -1931,7 +1945,7 @@ export function BulkGrid({
                                       Image Only
                                     </span>
                                   ) : (
-                                    <span className={`truncate ${actionChipBg}`}>
+                                    <span className={`truncate ${actionChipBg}`} title={val}>
                                       {val || '\u00A0'}
                                     </span>
                                   )}
@@ -1963,6 +1977,7 @@ export function BulkGrid({
                               ) : (
                                 <input
                                   value={val}
+                                  title={val}
                                   placeholder={
                                     col.key === 'customCdnPath'
                                       ? '/content/dam/.../folder or image.png'
@@ -2087,13 +2102,13 @@ export function BulkGrid({
               </span>
             )}
 
-            {overflowPinnedCount > 0 && (
+            {activePinnedColCount > 0 && (
               <span
-                title="Extra pinned columns scroll horizontally so the rightmost columns remain reachable"
+                title="All pinned columns stay frozen on the left while unpinned columns remain scrollable"
                 className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200"
               >
                 <Pin className="h-3 w-3" />
-                {frozenPinnedCount} frozen · {overflowPinnedCount} scrollable
+                {activePinnedColCount} col{activePinnedColCount === 1 ? '' : 's'} pinned
               </span>
             )}
 
