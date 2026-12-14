@@ -4,15 +4,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Camera,
-  Check,
   ChevronDown,
   Copy,
   Crosshair,
-  Download,
   ImageDown,
   Keyboard,
   Layers,
-  Loader2,
   Pin,
   PinOff,
   Plus,
@@ -45,7 +42,6 @@ type TableFilterMode = 'ALL' | 'IMAGE_ONLY' | TableName;
 type NullableCellCoord = CellCoord | null;
 type NullableTable = HTMLTableElement | null;
 type NullableDiv = HTMLDivElement | null;
-type NullableString = string | null;
 
 interface JumpSection {
   id: string;
@@ -104,16 +100,6 @@ const SELECT_COLS = new Set(['action', 'table', 'make', 'color_type', 'is_defaul
 
 const formatBasePrice = (val: string) => val.replace(/\D/g, '');
 
-function extractFileNameFromCdnPath(cdnPath: string): string {
-  const withoutQuery = cdnPath.trim().split('?')[0].split('#')[0].replace(/\/+$/, '');
-  const rawName = withoutQuery.split('/').pop() || 'vehicle-image.png';
-  const sanitized = rawName.replace(/[<>:"/\\|?*]/g, '_').trim() || 'vehicle-image.png';
-  if (/\.(png|jpg|jpeg|webp|gif)$/i.test(sanitized)) {
-    return sanitized;
-  }
-  return `${sanitized}.png`;
-}
-
 export function BulkGrid({
   rows,
   setRows,
@@ -133,12 +119,6 @@ export function BulkGrid({
 
   // Open dropdown cell state (opened via chevron click, double-click, or Enter)
   const [openDropdownCell, setOpenDropdownCell] = useState<NullableCellCoord>(null);
-
-  // Inline per-row image download states
-  const [downloadingRowIds, setDownloadingRowIds] = useState<Set<string>>(new Set());
-  const [downloadedRowIds, setDownloadedRowIds] = useState<Set<string>>(new Set());
-  const [rowDownloadErrors, setRowDownloadErrors] = useState<Record<string, string>>({});
-  const [isBulkDownloading, setIsBulkDownloading] = useState(false);
 
   // Horizontal scroll progress & active jump section
   const [scrollPercent, setScrollPercent] = useState(0);
@@ -198,12 +178,10 @@ export function BulkGrid({
     });
   }, [tableFilter, enableImageExtraction]);
 
-  const showInlineImageCol = enableImageExtraction || isImageOnlyMode;
-
-  const validImageRows = useMemo(() => {
+  const validImageRowsCount = useMemo(() => {
     return rows.filter(
       (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
-    );
+    ).length;
   }, [rows]);
 
   const availableSections = useMemo(() => {
@@ -218,7 +196,7 @@ export function BulkGrid({
     const widths: Record<string, number> = {};
     for (const col of visibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
-        widths[col.key] = isImageOnlyMode ? 440 : col.pxWidth;
+        widths[col.key] = isImageOnlyMode ? 480 : col.pxWidth;
         continue;
       }
 
@@ -316,75 +294,6 @@ export function BulkGrid({
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       e.preventDefault();
       scrollRef.current.scrollLeft += e.deltaY;
-    }
-  };
-
-  // Download a single row's image using its CDN Path filename & T1 Image URL
-  const handleDownloadSingleRowImage = async (row: ColpRow) => {
-    const cdnPath = row.customCdnPath?.trim() ?? '';
-    const t1Url = row.t1ImageUrl.trim();
-    if (!cdnPath || !t1Url) return;
-
-    const fileName = extractFileNameFromCdnPath(cdnPath);
-
-    setDownloadingRowIds((prev) => new Set(prev).add(row.id));
-    setRowDownloadErrors((prev) => {
-      const next = { ...prev };
-      delete next[row.id];
-      return next;
-    });
-
-    try {
-      const res = await fetch('/api/proxy-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: t1Url, rawUrl: t1Url }),
-      });
-
-      if (!res.ok) {
-        const errPayload = await res.json().catch(() => null);
-        throw new Error(errPayload?.error || `HTTP ${res.status}`);
-      }
-
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
-
-      setDownloadedRowIds((prev) => new Set(prev).add(row.id));
-      setTimeout(() => {
-        setDownloadedRowIds((prev) => {
-          const next = new Set(prev);
-          next.delete(row.id);
-          return next;
-        });
-      }, 2200);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Download failed';
-      setRowDownloadErrors((prev) => ({ ...prev, [row.id]: msg }));
-    } finally {
-      setDownloadingRowIds((prev) => {
-        const next = new Set(prev);
-        next.delete(row.id);
-        return next;
-      });
-    }
-  };
-
-  const handleDownloadAllGridImages = async () => {
-    if (validImageRows.length === 0 || isBulkDownloading) return;
-    setIsBulkDownloading(true);
-    try {
-      for (const r of validImageRows) {
-        await handleDownloadSingleRowImage(r);
-      }
-    } finally {
-      setIsBulkDownloading(false);
     }
   };
 
@@ -751,7 +660,7 @@ export function BulkGrid({
                   ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
                   : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
               }`}
-              title="Unlock CDN Path, T1 Image URL & inline Download button alongside queries"
+              title="Unlock CDN Path & T1 Image URL columns for Vehicle Images tab"
             >
               <input
                 type="checkbox"
@@ -782,24 +691,6 @@ export function BulkGrid({
             <Camera className="h-3.5 w-3.5" />
             <span>{isImageOnlyMode ? 'Exit Image Only' : 'Image Only'}</span>
           </button>
-
-          {/* Bulk Download All Images right from the Grid */}
-          {showInlineImageCol && validImageRows.length > 0 && (
-            <button
-              type="button"
-              disabled={isBulkDownloading}
-              onClick={handleDownloadAllGridImages}
-              title="Download all images using their CDN Path filenames"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm shadow-emerald-500/25 transition hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60"
-            >
-              {isBulkDownloading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>Download All ({validImageRows.length})</span>
-            </button>
-          )}
 
           {pinnedCols.length > 0 && (
             <button
@@ -846,11 +737,11 @@ export function BulkGrid({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2 text-xs text-cyan-950">
           <span>
             <strong>Image-Only Mode:</strong> Enter or paste <strong>CDN Path</strong> and{' '}
-            <strong>T1 Image URL</strong> rows below—no SQL queries will be generated for rows
-            without an Action/Table.
+            <strong>T1 Image URL</strong> rows below—no SQL queries will be generated, and you can
+            download them in the <strong>Vehicle Images</strong> tab.
           </span>
           <span className="font-mono text-[11px] font-bold text-cyan-800">
-            {validImageRows.length} image(s) ready
+            {validImageRowsCount} image(s) queued
           </span>
         </div>
       )}
@@ -933,12 +824,6 @@ export function BulkGrid({
                     </th>
                   );
                 })}
-
-                {showInlineImageCol && (
-                  <th className="sticky right-0 top-0 z-40 min-w-[130px] w-[130px] border-b-2 border-l border-slate-600 bg-slate-900 px-3 py-3 text-center whitespace-nowrap text-cyan-300">
-                    Image
-                  </th>
-                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-300 border-b-2 border-slate-300">
@@ -958,11 +843,7 @@ export function BulkGrid({
 
                 const hasCdn = (row.customCdnPath?.trim() ?? '') !== '';
                 const hasUrl = row.t1ImageUrl.trim() !== '';
-                const canDownloadRowImage = hasCdn && hasUrl;
                 const isImageOnlyRow = !row.action && !row.table && (hasCdn || hasUrl);
-                const isDownloadingThis = downloadingRowIds.has(row.id);
-                const isDownloadedThis = downloadedRowIds.has(row.id);
-                const rowErr = rowDownloadErrors[row.id];
 
                 return (
                   <React.Fragment key={row.id}>
@@ -1131,62 +1012,12 @@ export function BulkGrid({
                           </td>
                         );
                       })}
-
-                      {/* Inline 1-Click Image Download Cell */}
-                      {showInlineImageCol && (
-                        <td
-                          className={`sticky right-0 z-10 border-l border-slate-300 px-2 py-1 text-center shadow-[-3px_0_6px_-2px_rgba(15,23,42,0.12)] ${stickyBaseBg}`}
-                        >
-                          {canDownloadRowImage ? (
-                            <button
-                              type="button"
-                              disabled={isDownloadingThis}
-                              onClick={() => handleDownloadSingleRowImage(row)}
-                              title={
-                                rowErr
-                                  ? `Failed: ${rowErr} (Click to retry)`
-                                  : `Download as ${extractFileNameFromCdnPath(
-                                      row.customCdnPath || ''
-                                    )}`
-                              }
-                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                                rowErr
-                                  ? 'border border-rose-300 bg-rose-100 text-rose-800 hover:bg-rose-200'
-                                  : isDownloadedThis
-                                  ? 'border border-emerald-300 bg-emerald-100 text-emerald-800'
-                                  : 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-2xs hover:from-cyan-700 hover:to-blue-700'
-                              } disabled:opacity-60`}
-                            >
-                              {isDownloadingThis ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  <span>Saving</span>
-                                </>
-                              ) : isDownloadedThis ? (
-                                <>
-                                  <Check className="h-3 w-3" />
-                                  <span>Saved</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Download className="h-3 w-3" />
-                                  <span>{rowErr ? 'Retry' : 'Download'}</span>
-                                </>
-                              )}
-                            </button>
-                          ) : (
-                            <span className="text-[10px] font-medium text-slate-400">
-                              {hasCdn || hasUrl ? 'Need both' : '—'}
-                            </span>
-                          )}
-                        </td>
-                      )}
                     </tr>
 
                     {row.action === 'UPDATE' && !isImageOnlyMode && (
                       <tr data-update-set-row="true" className="bg-amber-50">
                         <td
-                          colSpan={visibleCols.length + (showInlineImageCol ? 3 : 2)}
+                          colSpan={visibleCols.length + 2}
                           className="border-b border-amber-300 px-4 py-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2">

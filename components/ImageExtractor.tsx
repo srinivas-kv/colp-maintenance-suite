@@ -103,13 +103,25 @@ export function ImageExtractor({
     }
 
     setNotice(null);
+    const folder = getFolderFromCdn(cdn);
     const fileName = getFileNameFromCdn(cdn, row.color_code);
     const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
       const { blob, strategy } = await fetchFromServer(rewrittenUrl, row.t1ImageUrl);
-      downloadFile(blob, fileName, 'image/png');
+
+      if (folder) {
+        const zip = new JSZip();
+        const zipPath = `color_trim/${folder}/${fileName}`;
+        zip.file(zipPath, blob);
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+        const baseName = fileName.replace(/\.[^.]+$/, '') || 'image';
+        downloadFile(zipBlob, `${baseName}.zip`, 'application/zip');
+      } else {
+        downloadFile(blob, fileName, 'image/png');
+      }
+
       setImgStatus((s) => ({ ...s, [row.id]: `Downloaded (${strategy})` }));
     } catch (err) {
       const info = err as FetchErrorInfo;
@@ -465,6 +477,11 @@ export function ImageExtractor({
                       <button
                         disabled={isZipping}
                         onClick={() => handleDownloadSingle(r)}
+                        title={
+                          folder
+                            ? `Download ZIP with folder path: color_trim/${folder}/${fileName}`
+                            : `Download ${fileName}`
+                        }
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40"
                       >
                         <Download className="h-3.5 w-3.5" />
