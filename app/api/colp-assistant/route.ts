@@ -235,16 +235,21 @@ export async function POST(req: NextRequest) {
         const configuredModel = process.env.GEMINI_MODEL?.trim();
         const candidateModels = Array.from(
             new Set(
-                [configuredModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(
-                    Boolean
-                ) as string[]
+                [
+                    configuredModel,
+                    'gemini-3.5-flash-lite',
+                    'gemini-3.8-flash',
+                    'gemini-4-hydrogen',
+                    'gemini-2.5-flash-lite',
+                ].filter(Boolean) as string[]
             )
         );
 
         let lastErrorMessage = 'AI model request failed.';
         let lastStatus = 502;
 
-        const baseUrl = '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)';
+        const baseUrl =
+            ['https:/', 'generativelanguage.googleapis.com', 'v1beta', 'models'].join('/') + '/';
 
         for (const model of candidateModels) {
             const geminiUrl = baseUrl + encodeURIComponent(model) + ':generateContent';
