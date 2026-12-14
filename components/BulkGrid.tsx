@@ -3,12 +3,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Camera,
+  Check,
   ChevronDown,
   Copy,
   Crosshair,
+  Download,
   ImageDown,
   Keyboard,
   Layers,
+  Loader2,
   Pin,
   PinOff,
   Plus,
@@ -37,9 +41,11 @@ interface CellCoord {
   c: number;
 }
 
+type TableFilterMode = 'ALL' | 'IMAGE_ONLY' | TableName;
 type NullableCellCoord = CellCoord | null;
 type NullableTable = HTMLTableElement | null;
 type NullableDiv = HTMLDivElement | null;
+type NullableString = string | null;
 
 interface JumpSection {
   id: string;
@@ -98,6 +104,16 @@ const SELECT_COLS = new Set(['action', 'table', 'make', 'color_type', 'is_defaul
 
 const formatBasePrice = (val: string) => val.replace(/\D/g, '');
 
+function extractFileNameFromCdnPath(cdnPath: string): string {
+  const withoutQuery = cdnPath.trim().split('?')[0].split('#')[0].replace(/\/+$/, '');
+  const rawName = withoutQuery.split('/').pop() || 'vehicle-image.png';
+  const sanitized = rawName.replace(/[<>:"/\\|?*]/g, '_').trim() || 'vehicle-image.png';
+  if (/\.(png|jpg|jpeg|webp|gif)$/i.test(sanitized)) {
+    return sanitized;
+  }
+  return `${sanitized}.png`;
+}
+
 export function BulkGrid({
   rows,
   setRows,
@@ -105,7 +121,7 @@ export function BulkGrid({
   setEnableImageExtraction,
 }: BulkGridProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [tableFilter, setTableFilter] = useState<'ALL' | TableName>('ALL');
+  const [tableFilter, setTableFilter] = useState<TableFilterMode>('ALL');
 
   // Sticky / Pinned columns state
   const [pinnedCols, setPinnedCols] = useState<string[]>([]);
@@ -118,6 +134,12 @@ export function BulkGrid({
   // Open dropdown cell state (opened via chevron click, double-click, or Enter)
   const [openDropdownCell, setOpenDropdownCell] = useState<NullableCellCoord>(null);
 
+  // Inline per-row image download states
+  const [downloadingRowIds, setDownloadingRowIds] = useState<Set<string>>(new Set());
+  const [downloadedRowIds, setDownloadedRowIds] = useState<Set<string>>(new Set());
+  const [rowDownloadErrors, setRowDownloadErrors] = useState<Record<string, string>>({});
+  const [isBulkDownloading, setIsBulkDownloading] = useState(false);
+
   // Horizontal scroll progress & active jump section
   const [scrollPercent, setScrollPercent] = useState(0);
   const [activeSection, setActiveSection] = useState<string>('core');
@@ -125,8 +147,31 @@ export function BulkGrid({
   const tableRef = useRef<NullableTable>(null);
   const scrollRef = useRef<NullableDiv>(null);
 
+  const isImageOnlyMode = tableFilter === 'IMAGE_ONLY';
+
+  const handleToggleImageOnlyMode = () => {
+    if (isImageOnlyMode) {
+      setTableFilter('ALL');
+    } else {
+      setEnableImageExtraction(true);
+      setTableFilter('IMAGE_ONLY');
+      setPinnedCols([]);
+    }
+  };
+
+  const handleSelectFilterMode = (nextMode: TableFilterMode) => {
+    if (nextMode === 'IMAGE_ONLY') {
+      setEnableImageExtraction(true);
+      setPinnedCols([]);
+    }
+    setTableFilter(nextMode);
+  };
+
   const visibleCols = useMemo(() => {
     return GRID_COLS.filter((c) => {
+      if (tableFilter === 'IMAGE_ONLY') {
+        return c.key === 'customCdnPath' || c.key === 't1ImageUrl';
+      }
       if (!enableImageExtraction && (c.key === 'customCdnPath' || c.key === 't1ImageUrl')) {
         return false;
       }
@@ -153,6 +198,14 @@ export function BulkGrid({
     });
   }, [tableFilter, enableImageExtraction]);
 
+  const showInlineImageCol = enableImageExtraction || isImageOnlyMode;
+
+  const validImageRows = useMemo(() => {
+    return rows.filter(
+      (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
+    );
+  }, [rows]);
+
   const availableSections = useMemo(() => {
     const visibleKeySet = new Set(visibleCols.map((c) => c.key));
     return JUMP_SECTIONS.filter((sec) =>
@@ -165,7 +218,7 @@ export function BulkGrid({
     const widths: Record<string, number> = {};
     for (const col of visibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
-        widths[col.key] = col.pxWidth;
+        widths[col.key] = isImageOnlyMode ? 440 : col.pxWidth;
         continue;
       }
 
@@ -181,7 +234,7 @@ export function BulkGrid({
       widths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
     }
     return widths;
-  }, [visibleCols, rows]);
+  }, [visibleCols, rows, isImageOnlyMode]);
 
   // Compute pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
   const { pinnedOffsets, totalPinnedWidth } = useMemo(() => {
@@ -263,6 +316,75 @@ export function BulkGrid({
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       e.preventDefault();
       scrollRef.current.scrollLeft += e.deltaY;
+    }
+  };
+
+  // Download a single row's image using its CDN Path filename & T1 Image URL
+  const handleDownloadSingleRowImage = async (row: ColpRow) => {
+    const cdnPath = row.customCdnPath?.trim() ?? '';
+    const t1Url = row.t1ImageUrl.trim();
+    if (!cdnPath || !t1Url) return;
+
+    const fileName = extractFileNameFromCdnPath(cdnPath);
+
+    setDownloadingRowIds((prev) => new Set(prev).add(row.id));
+    setRowDownloadErrors((prev) => {
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+
+    try {
+      const res = await fetch('/api/proxy-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: t1Url, rawUrl: t1Url }),
+      });
+
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || `HTTP ${res.status}`);
+      }
+
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+
+      setDownloadedRowIds((prev) => new Set(prev).add(row.id));
+      setTimeout(() => {
+        setDownloadedRowIds((prev) => {
+          const next = new Set(prev);
+          next.delete(row.id);
+          return next;
+        });
+      }, 2200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Download failed';
+      setRowDownloadErrors((prev) => ({ ...prev, [row.id]: msg }));
+    } finally {
+      setDownloadingRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
+    }
+  };
+
+  const handleDownloadAllGridImages = async () => {
+    if (validImageRows.length === 0 || isBulkDownloading) return;
+    setIsBulkDownloading(true);
+    try {
+      for (const r of validImageRows) {
+        await handleDownloadSingleRowImage(r);
+      }
+    } finally {
+      setIsBulkDownloading(false);
     }
   };
 
@@ -421,7 +543,6 @@ export function BulkGrid({
       const isTextInput =
         inputEl && (inputEl.tagName === 'INPUT' || inputEl.tagName === 'TEXTAREA');
 
-      // Copy (Ctrl+C / Cmd+C)
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         const isTextHighlighted =
           isTextInput &&
@@ -448,7 +569,6 @@ export function BulkGrid({
         return;
       }
 
-      // Clear selected cells on Delete or Backspace (when not typing inside a single text input)
       if ((e.key === 'Delete' || e.key === 'Backspace') && (!isTextInput || selectedCellCount > 1)) {
         e.preventDefault();
         setOpenDropdownCell(null);
@@ -575,12 +695,13 @@ export function BulkGrid({
             <Layers className="h-3.5 w-3.5 text-indigo-600" />
             <select
               value={tableFilter}
-              onChange={(e) => setTableFilter(e.target.value as 'ALL' | TableName)}
+              onChange={(e) => handleSelectFilterMode(e.target.value as TableFilterMode)}
               className="bg-transparent font-semibold text-slate-800 outline-none"
             >
               <option value="ALL">All Columns (Sheet Order)</option>
               <option value="fca_ore_color_lookup">Color Table Only</option>
               <option value="fca_ore_drivetype_lookup">DriveType Table Only</option>
+              <option value="IMAGE_ONLY">Image Paths Only (No SQL)</option>
             </select>
           </div>
 
@@ -588,7 +709,7 @@ export function BulkGrid({
             onClick={() => handleAddRows(1)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
           >
-            <Plus className="h-3.5 w-3.5" /> Add Row
+            <Plus className="h-3.5 w-3.5" /> {isImageOnlyMode ? 'Add Image Row' : 'Add Row'}
           </button>
 
           <button
@@ -622,24 +743,63 @@ export function BulkGrid({
             {selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Clear'}
           </button>
 
-          {/* Image URL Columns Toggle */}
-          <label
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-              enableImageExtraction
-                ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
-                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+          {/* Image URL Columns Toggle (for Mixed Queries + Images) */}
+          {!isImageOnlyMode && (
+            <label
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                enableImageExtraction
+                  ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
+                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="Unlock CDN Path, T1 Image URL & inline Download button alongside queries"
+            >
+              <input
+                type="checkbox"
+                checked={enableImageExtraction}
+                onChange={(e) => setEnableImageExtraction(e.target.checked)}
+                className="rounded border-slate-400 accent-cyan-600"
+              />
+              <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
+              <span>Include Image URLs</span>
+            </label>
+          )}
+
+          {/* Dedicated Image-Only Extraction Mode Button */}
+          <button
+            type="button"
+            onClick={handleToggleImageOnlyMode}
+            title={
+              isImageOnlyMode
+                ? 'Switch back to All Columns (SQL + Images)'
+                : 'Switch to Image-Only Grid (CDN Path + T1 URL only, no SQL)'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+              isImageOnlyMode
+                ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-500 text-white shadow-sm shadow-cyan-500/25'
+                : 'border-cyan-300 bg-cyan-50/80 text-cyan-900 hover:bg-cyan-100'
             }`}
-            title="Unlock CDN Path & T1 Image URL columns for Vehicle Images"
           >
-            <input
-              type="checkbox"
-              checked={enableImageExtraction}
-              onChange={(e) => setEnableImageExtraction(e.target.checked)}
-              className="rounded border-slate-400 accent-cyan-600"
-            />
-            <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
-            <span>Include Image URLs</span>
-          </label>
+            <Camera className="h-3.5 w-3.5" />
+            <span>{isImageOnlyMode ? 'Exit Image Only' : 'Image Only'}</span>
+          </button>
+
+          {/* Bulk Download All Images right from the Grid */}
+          {showInlineImageCol && validImageRows.length > 0 && (
+            <button
+              type="button"
+              disabled={isBulkDownloading}
+              onClick={handleDownloadAllGridImages}
+              title="Download all images using their CDN Path filenames"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm shadow-emerald-500/25 transition hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60"
+            >
+              {isBulkDownloading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>Download All ({validImageRows.length})</span>
+            </button>
+          )}
 
           {pinnedCols.length > 0 && (
             <button
@@ -654,30 +814,46 @@ export function BulkGrid({
         </div>
 
         {/* Section Jump Pills */}
-        <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
-          <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 xl:inline-flex">
-            <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
-            Jump
-          </span>
-          {availableSections.map((sec) => {
-            const isActive = activeSection === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => jumpToSection(sec)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
-                  isActive
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                }`}
-              >
-                {sec.label}
-              </button>
-            );
-          })}
-        </div>
+        {!isImageOnlyMode && (
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
+            <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 xl:inline-flex">
+              <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
+              Jump
+            </span>
+            {availableSections.map((sec) => {
+              const isActive = activeSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => jumpToSection(sec)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
+                    isActive
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  {sec.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {/* Image-Only Mode Banner */}
+      {isImageOnlyMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2 text-xs text-cyan-950">
+          <span>
+            <strong>Image-Only Mode:</strong> Enter or paste <strong>CDN Path</strong> and{' '}
+            <strong>T1 Image URL</strong> rows below—no SQL queries will be generated for rows
+            without an Action/Table.
+          </span>
+          <span className="font-mono text-[11px] font-bold text-cyan-800">
+            {validImageRows.length} image(s) ready
+          </span>
+        </div>
+      )}
 
       {/* Main Grid Card */}
       <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
@@ -739,22 +915,30 @@ export function BulkGrid({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span>{col.label}</span>
-                        <button
-                          type="button"
-                          onClick={() => togglePinColumn(col.key)}
-                          title={isPinned ? 'Unpin column' : 'Pin column to left'}
-                          className={`rounded p-1 transition ${
-                            isPinned
-                              ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
-                              : 'text-slate-400 hover:bg-slate-700 hover:text-white'
-                          }`}
-                        >
-                          <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
-                        </button>
+                        {!isImageOnlyMode && (
+                          <button
+                            type="button"
+                            onClick={() => togglePinColumn(col.key)}
+                            title={isPinned ? 'Unpin column' : 'Pin column to left'}
+                            className={`rounded p-1 transition ${
+                              isPinned
+                                ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
+                                : 'text-slate-400 hover:bg-slate-700 hover:text-white'
+                            }`}
+                          >
+                            <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                          </button>
+                        )}
                       </div>
                     </th>
                   );
                 })}
+
+                {showInlineImageCol && (
+                  <th className="sticky right-0 top-0 z-40 min-w-[130px] w-[130px] border-b-2 border-l border-slate-600 bg-slate-900 px-3 py-3 text-center whitespace-nowrap text-cyan-300">
+                    Image
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-300 border-b-2 border-slate-300">
@@ -771,6 +955,14 @@ export function BulkGrid({
                   : isEven
                   ? 'bg-slate-100'
                   : 'bg-white';
+
+                const hasCdn = (row.customCdnPath?.trim() ?? '') !== '';
+                const hasUrl = row.t1ImageUrl.trim() !== '';
+                const canDownloadRowImage = hasCdn && hasUrl;
+                const isImageOnlyRow = !row.action && !row.table && (hasCdn || hasUrl);
+                const isDownloadingThis = downloadingRowIds.has(row.id);
+                const isDownloadedThis = downloadedRowIds.has(row.id);
+                const rowErr = rowDownloadErrors[row.id];
 
                 return (
                   <React.Fragment key={row.id}>
@@ -873,7 +1065,13 @@ export function BulkGrid({
                                 }}
                                 className={`flex min-h-[36px] w-full cursor-cell items-center justify-between gap-1 px-2.5 py-2 outline-none ${dropdownTextStyle}`}
                               >
-                                <span className="truncate">{val || '\u00A0'}</span>
+                                {col.key === 'action' && isImageOnlyRow ? (
+                                  <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800">
+                                    Image Only
+                                  </span>
+                                ) : (
+                                  <span className="truncate">{val || '\u00A0'}</span>
+                                )}
                                 <button
                                   type="button"
                                   tabIndex={-1}
@@ -919,6 +1117,13 @@ export function BulkGrid({
                             ) : (
                               <input
                                 value={val}
+                                placeholder={
+                                  col.key === 'customCdnPath'
+                                    ? '/content/dam/.../image.png'
+                                    : col.key === 't1ImageUrl'
+                                    ? 'https://...'
+                                    : undefined
+                                }
                                 onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
                                 className="w-full bg-transparent px-2.5 py-2 text-slate-900 outline-none select-text"
                               />
@@ -926,12 +1131,62 @@ export function BulkGrid({
                           </td>
                         );
                       })}
+
+                      {/* Inline 1-Click Image Download Cell */}
+                      {showInlineImageCol && (
+                        <td
+                          className={`sticky right-0 z-10 border-l border-slate-300 px-2 py-1 text-center shadow-[-3px_0_6px_-2px_rgba(15,23,42,0.12)] ${stickyBaseBg}`}
+                        >
+                          {canDownloadRowImage ? (
+                            <button
+                              type="button"
+                              disabled={isDownloadingThis}
+                              onClick={() => handleDownloadSingleRowImage(row)}
+                              title={
+                                rowErr
+                                  ? `Failed: ${rowErr} (Click to retry)`
+                                  : `Download as ${extractFileNameFromCdnPath(
+                                      row.customCdnPath || ''
+                                    )}`
+                              }
+                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                                rowErr
+                                  ? 'border border-rose-300 bg-rose-100 text-rose-800 hover:bg-rose-200'
+                                  : isDownloadedThis
+                                  ? 'border border-emerald-300 bg-emerald-100 text-emerald-800'
+                                  : 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-2xs hover:from-cyan-700 hover:to-blue-700'
+                              } disabled:opacity-60`}
+                            >
+                              {isDownloadingThis ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>Saving</span>
+                                </>
+                              ) : isDownloadedThis ? (
+                                <>
+                                  <Check className="h-3 w-3" />
+                                  <span>Saved</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Download className="h-3 w-3" />
+                                  <span>{rowErr ? 'Retry' : 'Download'}</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-medium text-slate-400">
+                              {hasCdn || hasUrl ? 'Need both' : '—'}
+                            </span>
+                          )}
+                        </td>
+                      )}
                     </tr>
 
-                    {row.action === 'UPDATE' && (
+                    {row.action === 'UPDATE' && !isImageOnlyMode && (
                       <tr data-update-set-row="true" className="bg-amber-50">
                         <td
-                          colSpan={visibleCols.length + 2}
+                          colSpan={visibleCols.length + (showInlineImageCol ? 3 : 2)}
                           className="border-b border-amber-300 px-4 py-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2">
@@ -994,7 +1249,7 @@ export function BulkGrid({
               onClick={() => handleAddRows(1)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-400 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700"
             >
-              <Plus className="h-3.5 w-3.5" /> New Row
+              <Plus className="h-3.5 w-3.5" /> {isImageOnlyMode ? 'New Image Row' : 'New Row'}
             </button>
             <span className="text-[11px] font-medium text-slate-500">
               or click any cell and press{' '}
