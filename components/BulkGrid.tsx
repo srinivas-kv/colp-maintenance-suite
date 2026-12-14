@@ -10,6 +10,7 @@ import {
   Copy,
   Crosshair,
   Filter,
+  FilterX,
   ImageDown,
   Keyboard,
   Layers,
@@ -72,6 +73,7 @@ type NullableCellCoord = CellCoord | null;
 type NullableOpenDropdown = OpenDropdownState | null;
 type NullableTable = HTMLTableElement | null;
 type NullableDiv = HTMLDivElement | null;
+type NullableThead = HTMLTableSectionElement | null;
 
 interface JumpSection {
   id: string;
@@ -80,6 +82,8 @@ interface JumpSection {
 }
 
 const COLOR_DICT_STORAGE_KEY = 'colp_color_code_dictionary_v1';
+const PINNED_COLS_STORAGE_KEY = 'colp_bulk_grid_pinned_cols_v1';
+const PINNED_ROWS_STORAGE_KEY = 'colp_bulk_grid_pinned_rows_v1';
 const DUPLICATE_MULTIPLIERS = Array.from({ length: 15 }, (_, i) => i + 1);
 
 const JUMP_SECTIONS: JumpSection[] = [
@@ -173,8 +177,15 @@ export function BulkGrid({
   const [tableFilter, setTableFilter] = useState<ColumnFilterMode>('ALL');
   const [rowTableFilter, setRowTableFilter] = useState<RowTableFilterMode>('ALL');
 
-  // Sticky / Pinned columns state
+  // Sticky / Pinned columns & rows state (persisted in localStorage)
   const [pinnedCols, setPinnedCols] = useState<string[]>([]);
+  const [pinnedRowIds, setPinnedRowIds] = useState<string[]>([]);
+  const [pinsLoaded, setPinsLoaded] = useState(false);
+
+  // Viewport & header dimensions for responsive sticky capping and row pinning
+  const [viewportWidth, setViewportWidth] = useState<number>(1360);
+  const [headerHeight, setHeaderHeight] = useState<number>(44);
+  const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
 
   // Learned Color Code -> { color_description, color_type } dictionary
   const [colorDict, setColorDict] = useState<ColorDictionary>({});
@@ -196,11 +207,95 @@ export function BulkGrid({
   const [activeSection, setActiveSection] = useState<string>('core');
 
   const tableRef = useRef<NullableTable>(null);
+  const theadRef = useRef<NullableThead>(null);
   const scrollRef = useRef<NullableDiv>(null);
   const dropdownMenuRef = useRef<NullableDiv>(null);
   const duplicateMenuRef = useRef<NullableDiv>(null);
 
   const isImageOnlyMode = tableFilter === 'IMAGE_ONLY';
+
+  // Restore saved pinned columns & pinned rows on mount
+  useEffect(() => {
+    try {
+      const savedCols = localStorage.getItem(PINNED_COLS_STORAGE_KEY);
+      if (savedCols) {
+        const parsedCols = JSON.parse(savedCols);
+        if (Array.isArray(parsedCols)) {
+          setPinnedCols(parsedCols.filter((k): k is string => typeof k === 'string'));
+        }
+      }
+
+      const savedRowIds = localStorage.getItem(PINNED_ROWS_STORAGE_KEY);
+      if (savedRowIds) {
+        const parsedRowIds = JSON.parse(savedRowIds);
+        if (Array.isArray(parsedRowIds)) {
+          setPinnedRowIds(parsedRowIds.filter((id): id is string => typeof id === 'string'));
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    } finally {
+      setPinsLoaded(true);
+    }
+  }, []);
+
+  // Persist pinned columns whenever updated
+  useEffect(() => {
+    if (!pinsLoaded) return;
+    try {
+      localStorage.setItem(PINNED_COLS_STORAGE_KEY, JSON.stringify(pinnedCols));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [pinnedCols, pinsLoaded]);
+
+  // Persist pinned rows whenever updated
+  useEffect(() => {
+    if (!pinsLoaded) return;
+    try {
+      localStorage.setItem(PINNED_ROWS_STORAGE_KEY, JSON.stringify(pinnedRowIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [pinnedRowIds, pinsLoaded]);
+
+  // Prune pinned row IDs if those rows were deleted from the grid
+  useEffect(() => {
+    if (!pinsLoaded || pinnedRowIds.length === 0) return;
+    const validIds = new Set(rows.map((r) => r.id));
+    if (pinnedRowIds.some((id) => !validIds.has(id))) {
+      setPinnedRowIds((prev) => prev.filter((id) => validIds.has(id)));
+    }
+  }, [rows, pinnedRowIds, pinsLoaded]);
+
+  // Track grid container width & sticky thead height via ResizeObserver
+  useEffect(() => {
+    const container = scrollRef.current;
+    const theadEl = theadRef.current;
+    if (!container && !theadEl) return;
+
+    const updateMetrics = () => {
+      if (scrollRef.current) {
+        setViewportWidth(scrollRef.current.clientWidth || 1360);
+      }
+      if (theadRef.current) {
+        const h = Math.round(theadRef.current.getBoundingClientRect().height);
+        if (h > 0) setHeaderHeight(h);
+      }
+    };
+
+    updateMetrics();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateMetrics);
+      if (container) ro.observe(container);
+      if (theadEl) ro.observe(theadEl);
+      return () => ro.disconnect();
+    }
+
+    window.addEventListener('resize', updateMetrics);
+    return () => window.removeEventListener('resize', updateMetrics);
+  }, []);
 
   // Load saved Color Code dictionary and learn from any existing rows
   useEffect(() => {
@@ -353,6 +448,29 @@ export function BulkGrid({
     return new Set(filteredRowEntries.map((e) => e.actualIdx));
   }, [filteredRowEntries]);
 
+  // Compute cumulative sticky top offsets for pinned rows (sitting directly under `thead`)
+  const { pinnedRowTopOffsets, lastPinnedRowId, activePinnedRowCount } = useMemo(() => {
+    const offsets: Record<string, number> = {};
+    let currentTop = headerHeight;
+    let lastId = '';
+    let count = 0;
+
+    for (const { row } of filteredRowEntries) {
+      if (pinnedRowIds.includes(row.id)) {
+        offsets[row.id] = currentTop;
+        currentTop += rowHeights[row.id] ?? 39;
+        lastId = row.id;
+        count++;
+      }
+    }
+
+    return {
+      pinnedRowTopOffsets: offsets,
+      lastPinnedRowId: lastId,
+      activePinnedRowCount: count,
+    };
+  }, [filteredRowEntries, pinnedRowIds, headerHeight, rowHeights]);
+
   const handleApplyRowTableFilter = (mode: RowTableFilterMode) => {
     setRowTableFilter(mode);
     setSelAnchor(null);
@@ -366,10 +484,23 @@ export function BulkGrid({
     } else if (mode === 'IMAGE_ONLY') {
       setEnableImageExtraction(true);
       setTableFilter('IMAGE_ONLY');
-      setPinnedCols([]);
     } else {
       setTableFilter('ALL');
     }
+  };
+
+  const handleClearFilters = () => {
+    setOpenDropdown(null);
+    setSelAnchor(null);
+    setSelFocus(null);
+    setRowTableFilter('ALL');
+    setTableFilter('ALL');
+  };
+
+  const handleUnpinAll = () => {
+    setOpenDropdown(null);
+    setPinnedCols([]);
+    setPinnedRowIds([]);
   };
 
   const handleToggleImageOnlyMode = () => {
@@ -382,7 +513,6 @@ export function BulkGrid({
     } else {
       setEnableImageExtraction(true);
       setTableFilter('IMAGE_ONLY');
-      setPinnedCols([]);
     }
   };
 
@@ -390,7 +520,6 @@ export function BulkGrid({
     setOpenDropdown(null);
     if (nextMode === 'IMAGE_ONLY') {
       setEnableImageExtraction(true);
-      setPinnedCols([]);
     }
     setTableFilter(nextMode);
   };
@@ -482,26 +611,75 @@ export function BulkGrid({
     return widths;
   }, [visibleCols, rows, isImageOnlyMode]);
 
-  // Compute exact pixel left offsets for pinned columns (Checkbox 44px + Row# 44px = 88px base)
-  const { pinnedOffsets, totalPinnedWidth, lastPinnedKey } = useMemo(() => {
+  // Active pinned columns (preserved in state even when Image-Only view hides them)
+  const effectivePinnedCols = useMemo(() => {
+    return isImageOnlyMode ? [] : pinnedCols;
+  }, [isImageOnlyMode, pinnedCols]);
+
+  // Compute sticky left offsets capped to ~62% of viewport width so remaining columns stay scrollable
+  const {
+    stickyLeftOffsets,
+    totalFrozenWidth,
+    lastFrozenColKey,
+    frozenPinnedCount,
+    overflowPinnedCount,
+  } = useMemo(() => {
     const offsets: Record<string, number> = {};
-    let currentLeft = 88;
+    const baseLeft = 100; // Checkbox (44px) + Row# & Pin (56px)
+    const maxFrozenWidth = Math.max(280, Math.floor(viewportWidth * 0.62));
+
+    let currentLeft = baseLeft;
     let lastKey = '';
+    let frozenCount = 0;
+    let overflowCount = 0;
+
     for (const col of visibleCols) {
-      if (pinnedCols.includes(col.key)) {
+      if (!effectivePinnedCols.includes(col.key)) continue;
+      const w = colWidths[col.key] ?? col.pxWidth;
+
+      if (frozenCount === 0 || currentLeft + w <= maxFrozenWidth) {
         offsets[col.key] = currentLeft;
-        currentLeft += colWidths[col.key] ?? col.pxWidth;
+        currentLeft += w;
         lastKey = col.key;
+        frozenCount++;
+      } else {
+        overflowCount++;
       }
     }
-    return { pinnedOffsets: offsets, totalPinnedWidth: currentLeft, lastPinnedKey: lastKey };
-  }, [visibleCols, pinnedCols, colWidths]);
+
+    return {
+      stickyLeftOffsets: offsets,
+      totalFrozenWidth: currentLeft,
+      lastFrozenColKey: lastKey,
+      frozenPinnedCount: frozenCount,
+      overflowPinnedCount: overflowCount,
+    };
+  }, [visibleCols, effectivePinnedCols, colWidths, viewportWidth]);
 
   const togglePinColumn = (colKey: string) => {
     setOpenDropdown(null);
     setPinnedCols((prev) =>
       prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
     );
+  };
+
+  const togglePinRow = (rowId: string) => {
+    setOpenDropdown(null);
+    setPinnedRowIds((prev) =>
+      prev.includes(rowId) ? prev.filter((id) => id !== rowId) : [...prev, rowId]
+    );
+  };
+
+  const handlePinSelectedRows = () => {
+    if (selectedIds.size === 0) return;
+    const selectedList = Array.from(selectedIds);
+    const allAlreadyPinned = selectedList.every((id) => pinnedRowIds.includes(id));
+
+    if (allAlreadyPinned) {
+      setPinnedRowIds((prev) => prev.filter((id) => !selectedIds.has(id)));
+    } else {
+      setPinnedRowIds((prev) => Array.from(new Set([...prev, ...selectedList])));
+    }
   };
 
   // Smoothly scroll directly to a column section
@@ -520,7 +698,7 @@ export function BulkGrid({
     for (const key of section.keys) {
       const th = table.querySelector<HTMLElement>(`th[data-col-key="${key}"]`);
       if (th) {
-        const targetLeft = Math.max(0, th.offsetLeft - totalPinnedWidth - 8);
+        const targetLeft = Math.max(0, th.offsetLeft - totalFrozenWidth - 8);
         container.scrollTo({ left: targetLeft, behavior: 'smooth' });
         setActiveSection(section.id);
         return;
@@ -543,7 +721,7 @@ export function BulkGrid({
     }
 
     if (!table) return;
-    const probeX = container.scrollLeft + totalPinnedWidth + 40;
+    const probeX = container.scrollLeft + totalFrozenWidth + 40;
     let current = availableSections[0]?.id || 'core';
     for (const sec of availableSections) {
       const firstKey = sec.keys.find((k) => table.querySelector(`th[data-col-key="${k}"]`));
@@ -554,7 +732,7 @@ export function BulkGrid({
       }
     }
     setActiveSection(current);
-  }, [availableSections, totalPinnedWidth]);
+  }, [availableSections, totalFrozenWidth]);
 
   useEffect(() => {
     handleGridScroll();
@@ -1075,6 +1253,11 @@ export function BulkGrid({
   const duplicateTargetCount =
     selectedIds.size > 0 ? selectedIds.size : filteredRowEntries.length;
 
+  const totalPinnedItems = pinnedCols.length + pinnedRowIds.length;
+  const hasActiveFilter = rowTableFilter !== 'ALL' || tableFilter !== 'ALL';
+  const selectedAllPinned =
+    selectedIds.size > 0 && Array.from(selectedIds).every((id) => pinnedRowIds.includes(id));
+
   const tableFilterPills: {
     id: RowTableFilterMode;
     label: string;
@@ -1114,10 +1297,10 @@ export function BulkGrid({
   ];
 
   return (
-    <section className="space-y-3">
+    <section className="space-y-2.5">
       {/* Grid Action Toolbar */}
-      <div className="sticky top-[64px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3.5 py-2.5 shadow-lg shadow-slate-300/50">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-md shadow-slate-300/40">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
             <Layers className="h-3.5 w-3.5 text-indigo-600" />
             <select
@@ -1154,7 +1337,7 @@ export function BulkGrid({
               type="button"
               onClick={() => handleDuplicateSelected(1)}
               title="Duplicate selected row(s) once (x1)"
-              className="inline-flex items-center gap-1.5 rounded-l-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+              className="inline-flex items-center gap-1.5 rounded-l-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
             >
               <Copy className="h-3.5 w-3.5" />
               <span>Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'Visible'}</span>
@@ -1202,6 +1385,27 @@ export function BulkGrid({
             )}
           </div>
 
+          {/* Pin / Unpin Checked Rows */}
+          {selectedIds.size > 0 && (
+            <button
+              type="button"
+              onClick={handlePinSelectedRows}
+              title={
+                selectedAllPinned
+                  ? 'Unpin selected rows'
+                  : 'Pin selected rows to top of grid while scrolling'
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100"
+            >
+              <Pin className={`h-3.5 w-3.5 ${selectedAllPinned ? 'fill-current' : ''}`} />
+              <span>
+                {selectedAllPinned
+                  ? `Unpin Rows (${selectedIds.size})`
+                  : `Pin Rows (${selectedIds.size})`}
+              </span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               setOpenDropdown(null);
@@ -1223,7 +1427,7 @@ export function BulkGrid({
                 setRows([createEmptyRow()]);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
           >
             <Trash2 className="h-3.5 w-3.5" />
             {selectedIds.size > 0
@@ -1236,7 +1440,7 @@ export function BulkGrid({
           {/* Image URL Columns Toggle (for Mixed Queries + Images) */}
           {!isImageOnlyMode && (
             <label
-              className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
                 enableImageExtraction
                   ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
                   : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -1263,7 +1467,7 @@ export function BulkGrid({
                 ? 'Switch back to All Columns (SQL + Images)'
                 : 'Switch to Image-Only Grid (CDN Path, Image Name & T1 URL only, no SQL)'
             }
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
               isImageOnlyMode
                 ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-500 text-white shadow-sm shadow-cyan-500/25'
                 : 'border-cyan-300 bg-cyan-50/80 text-cyan-900 hover:bg-cyan-100'
@@ -1273,22 +1477,43 @@ export function BulkGrid({
             <span>{isImageOnlyMode ? 'Exit Image Only' : 'Image Only'}</span>
           </button>
 
-          {pinnedCols.length > 0 && (
-            <button
-              onClick={() => setPinnedCols([])}
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
-              title="Unpin all sticky columns"
-            >
-              <PinOff className="h-3.5 w-3.5" />
-              Unpin ({pinnedCols.length})
-            </button>
-          )}
+          {/* Dedicated Unpin All Button */}
+          <button
+            type="button"
+            disabled={totalPinnedItems === 0}
+            onClick={handleUnpinAll}
+            title="Unpin all pinned columns and pinned rows"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+              totalPinnedItems > 0
+                ? 'border-amber-400 bg-amber-50 text-amber-900 shadow-xs hover:bg-amber-100'
+                : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
+            }`}
+          >
+            <PinOff className="h-3.5 w-3.5" />
+            <span>Unpin All{totalPinnedItems > 0 ? ` (${totalPinnedItems})` : ''}</span>
+          </button>
+
+          {/* Dedicated Clear Filter Button */}
+          <button
+            type="button"
+            disabled={!hasActiveFilter}
+            onClick={handleClearFilters}
+            title="Reset Table row filter and column view filter to show everything"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+              hasActiveFilter
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-900 shadow-xs hover:bg-indigo-100'
+                : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
+            }`}
+          >
+            <FilterX className="h-3.5 w-3.5" />
+            <span>Clear Filter</span>
+          </button>
         </div>
 
         {/* Section Jump Pills */}
         {!isImageOnlyMode && (
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
-            <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 xl:inline-flex">
+            <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 2xl:inline-flex">
               <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
               Jump
             </span>
@@ -1299,7 +1524,7 @@ export function BulkGrid({
                   key={sec.id}
                   type="button"
                   onClick={() => jumpToSection(sec)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
+                  className={`rounded-lg px-2 py-1 text-[11px] font-bold transition-all ${
                     isActive
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'text-slate-600 hover:bg-white hover:text-slate-900'
@@ -1314,7 +1539,7 @@ export function BulkGrid({
       </div>
 
       {/* Filter Rows by `Table` Column Value Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-2 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-1.5 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
             <Filter className="h-3.5 w-3.5 text-indigo-600" />
@@ -1379,22 +1604,25 @@ export function BulkGrid({
           />
         </div>
 
-        {/* Scrollable Grid Canvas */}
+        {/* Scrollable Grid Canvas (viewport-fitted so sticky thead & pinned rows stay visible) */}
         <div
           ref={scrollRef}
           onScroll={handleGridScroll}
           onWheel={handleWheelPan}
-          className="studio-dot-grid overflow-auto min-h-[400px] max-h-[62vh]"
+          className="studio-dot-grid overflow-auto min-h-[260px] max-h-[calc(100vh-295px)]"
         >
           <table
             ref={tableRef}
             className="w-max min-w-full border-separate border-spacing-0 bg-white text-sm select-none shadow-xs"
           >
-            <thead className="sticky top-0 z-30 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100">
+            <thead
+              ref={theadRef}
+              className="sticky top-0 z-40 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100"
+            >
               <tr>
                 <th
                   style={{ left: 0 }}
-                  className="sticky top-0 z-40 border-b-2 border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+                  className="sticky top-0 z-50 border-b-2 border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
                 >
                   <input
                     type="checkbox"
@@ -1405,8 +1633,8 @@ export function BulkGrid({
                 </th>
                 <th
                   style={{ left: 44 }}
-                  className={`sticky top-0 z-40 border-b-2 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center text-slate-300 ${
-                    pinnedCols.length === 0
+                  className={`sticky top-0 z-50 border-b-2 bg-slate-900 px-2 py-3 min-w-[56px] w-[56px] text-center text-slate-300 ${
+                    frozenPinnedCount === 0
                       ? 'border-r-2 border-r-slate-600'
                       : 'border-r border-slate-700'
                   }`}
@@ -1414,8 +1642,9 @@ export function BulkGrid({
                   #
                 </th>
                 {visibleCols.map((col) => {
-                  const isPinned = pinnedCols.includes(col.key);
-                  const isLastPinned = isPinned && col.key === lastPinnedKey;
+                  const isPinned = effectivePinnedCols.includes(col.key);
+                  const isFrozenSticky = stickyLeftOffsets[col.key] !== undefined;
+                  const isLastFrozen = isFrozenSticky && col.key === lastFrozenColKey;
                   const w = colWidths[col.key] ?? col.pxWidth;
                   return (
                     <th
@@ -1424,16 +1653,18 @@ export function BulkGrid({
                       style={{
                         minWidth: w,
                         width: w,
-                        ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
+                        ...(isFrozenSticky ? { left: stickyLeftOffsets[col.key] } : {}),
                       }}
-                      className={`border-b-2 px-3 py-3 text-left whitespace-nowrap ${
-                        isPinned
-                          ? `sticky top-0 z-40 bg-indigo-950 text-cyan-200 ${
-                              isLastPinned
+                      className={`sticky top-0 border-b-2 px-3 py-3 text-left whitespace-nowrap ${
+                        isFrozenSticky
+                          ? `z-50 bg-indigo-950 text-cyan-200 ${
+                              isLastFrozen
                                 ? 'border-r-2 border-r-cyan-400 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.45)]'
                                 : 'border-r border-indigo-800'
                             }`
-                          : 'border-r border-slate-700 bg-slate-900'
+                          : isPinned
+                          ? 'z-40 border-r border-slate-700 bg-indigo-950/90 text-cyan-200'
+                          : 'z-40 border-r border-slate-700 bg-slate-900'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1442,7 +1673,13 @@ export function BulkGrid({
                           <button
                             type="button"
                             onClick={() => togglePinColumn(col.key)}
-                            title={isPinned ? 'Unpin column' : 'Pin column to left'}
+                            title={
+                              isPinned
+                                ? isFrozenSticky
+                                  ? 'Unpin column'
+                                  : 'Pinned (scrollable due to screen width limit) — click to unpin'
+                                : 'Pin column to left'
+                            }
                             className={`rounded p-1 transition ${
                               isPinned
                                 ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
@@ -1468,10 +1705,10 @@ export function BulkGrid({
                     No rows match the selected <strong>Table</strong> filter. Click{' '}
                     <button
                       type="button"
-                      onClick={() => handleApplyRowTableFilter('ALL')}
+                      onClick={handleClearFilters}
                       className="font-bold text-indigo-600 underline hover:text-indigo-800"
                     >
-                      All Rows
+                      Clear Filter
                     </button>{' '}
                     or click <strong>+ Add Row</strong> to create one.
                   </td>
@@ -1479,27 +1716,59 @@ export function BulkGrid({
               ) : (
                 filteredRowEntries.map(({ row, actualIdx }, displayIdx) => {
                   const isRowChecked = selectedIds.has(row.id);
+                  const isRowPinned = pinnedRowTopOffsets[row.id] !== undefined;
+                  const pinnedRowTop = pinnedRowTopOffsets[row.id];
+                  const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
                   const isEven = displayIdx % 2 === 1;
+
                   const rowBaseBg = isRowChecked
                     ? 'bg-sky-50'
+                    : isRowPinned
+                    ? 'bg-indigo-50'
                     : isEven
                     ? 'bg-slate-100 hover:bg-indigo-50/60'
                     : 'bg-white hover:bg-indigo-50/60';
+
                   const stickyBaseBg = isRowChecked
                     ? 'bg-sky-100'
+                    : isRowPinned
+                    ? 'bg-indigo-100'
                     : isEven
                     ? 'bg-slate-100'
                     : 'bg-white';
+
+                  const rowBottomBorder = isLastPinnedRow
+                    ? 'border-b-2 border-b-indigo-400 shadow-[0_4px_10px_-2px_rgba(15,23,42,0.18)]'
+                    : 'border-b border-slate-300';
 
                   const isImageOnlyRow = checkIsImageOnlyRow(row);
 
                   return (
                     <React.Fragment key={row.id}>
-                      <tr className={`transition-colors ${rowBaseBg}`}>
+                      <tr
+                        ref={(el) => {
+                          if (el && isRowPinned) {
+                            const h = Math.round(el.getBoundingClientRect().height);
+                            if (h > 0 && rowHeights[row.id] !== h) {
+                              setRowHeights((prev) => ({ ...prev, [row.id]: h }));
+                            }
+                          }
+                        }}
+                        className={`transition-colors ${rowBaseBg}`}
+                      >
                         <td
-                          style={{ left: 0 }}
-                          className={`sticky z-20 border-b border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
-                            isRowChecked ? 'border-l-4 border-l-sky-500' : ''
+                          style={{
+                            left: 0,
+                            ...(isRowPinned ? { top: pinnedRowTop } : {}),
+                          }}
+                          className={`sticky ${
+                            isRowPinned ? 'z-30' : 'z-20'
+                          } ${rowBottomBorder} border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
+                            isRowChecked
+                              ? 'border-l-4 border-l-sky-500'
+                              : isRowPinned
+                              ? 'border-l-4 border-l-indigo-500'
+                              : ''
                           }`}
                         >
                           <input
@@ -1510,19 +1779,44 @@ export function BulkGrid({
                           />
                         </td>
                         <td
-                          style={{ left: 44 }}
-                          className={`sticky z-20 border-b p-2 text-center font-mono text-xs font-bold text-slate-500 ${stickyBaseBg} ${
-                            pinnedCols.length === 0
+                          style={{
+                            left: 44,
+                            ...(isRowPinned ? { top: pinnedRowTop } : {}),
+                          }}
+                          className={`sticky ${
+                            isRowPinned ? 'z-30' : 'z-20'
+                          } ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
+                            frozenPinnedCount === 0
                               ? 'border-r-2 border-r-slate-300'
                               : 'border-r border-slate-300'
                           }`}
                         >
-                          {actualIdx + 1}
+                          <div className="flex items-center justify-center gap-1">
+                            <span
+                              className={
+                                isRowPinned ? 'text-indigo-800 font-extrabold' : 'text-slate-500'
+                              }
+                            >
+                              {actualIdx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => togglePinRow(row.id)}
+                              title={isRowPinned ? 'Unpin row' : 'Pin row to top'}
+                              className={`rounded p-0.5 transition ${
+                                isRowPinned
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-300 hover:bg-slate-200 hover:text-slate-700'
+                              }`}
+                            >
+                              <Pin className={`h-3 w-3 ${isRowPinned ? 'fill-current' : ''}`} />
+                            </button>
+                          </div>
                         </td>
                         {visibleCols.map((col, cIdx) => {
                           const val = String(row[col.key] ?? '');
-                          const isPinned = pinnedCols.includes(col.key);
-                          const isLastPinned = isPinned && col.key === lastPinnedKey;
+                          const isFrozenCol = stickyLeftOffsets[col.key] !== undefined;
+                          const isLastFrozenCol = isFrozenCol && col.key === lastFrozenColKey;
                           const w = colWidths[col.key] ?? col.pxWidth;
                           const cellSelected = isCellSelected(actualIdx, cIdx);
                           const anchor = isAnchorCell(actualIdx, cIdx);
@@ -1537,7 +1831,7 @@ export function BulkGrid({
                               : 'bg-violet-200 ring-1 ring-inset ring-violet-500 text-violet-950 font-medium';
                           } else if (cellSelected) {
                             cellHighlight = 'bg-indigo-100 ring-2 ring-inset ring-indigo-600';
-                          } else if (isPinned) {
+                          } else if (isFrozenCol || isRowPinned) {
                             cellHighlight = stickyBaseBg;
                           }
 
@@ -1559,13 +1853,21 @@ export function BulkGrid({
                                 : 'bg-rose-100 px-1.5 py-0.5 rounded'
                               : '';
 
+                          const stickyCellZ =
+                            isFrozenCol && isRowPinned
+                              ? 'sticky z-30'
+                              : isFrozenCol || isRowPinned
+                              ? 'sticky z-20'
+                              : 'relative';
+
                           return (
                             <td
                               key={col.key}
                               style={{
                                 minWidth: w,
                                 width: w,
-                                ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
+                                ...(isFrozenCol ? { left: stickyLeftOffsets[col.key] } : {}),
+                                ...(isRowPinned ? { top: pinnedRowTop } : {}),
                               }}
                               onMouseDown={(e) => {
                                 if (
@@ -1587,13 +1889,11 @@ export function BulkGrid({
                                   setSelFocus({ r: actualIdx, c: cIdx });
                                 }
                               }}
-                              className={`relative border-b p-0 ${cellHighlight} ${
-                                isPinned
-                                  ? `sticky z-20 ${
-                                      isLastPinned
-                                        ? 'border-r-2 border-r-indigo-400 shadow-[4px_0_10px_-2px_rgba(15,23,42,0.2)]'
-                                        : 'border-r border-slate-300'
-                                    }`
+                              className={`${stickyCellZ} ${rowBottomBorder} p-0 ${cellHighlight} ${
+                                isFrozenCol
+                                  ? isLastFrozenCol
+                                    ? 'border-r-2 border-r-indigo-400 shadow-[4px_0_10px_-2px_rgba(15,23,42,0.2)]'
+                                    : 'border-r border-slate-300'
                                   : 'border-r border-slate-300'
                               }`}
                             >
@@ -1784,6 +2084,23 @@ export function BulkGrid({
               >
                 <BookmarkCheck className="h-3 w-3" />
                 {learnedColorCount} Color Code{learnedColorCount === 1 ? '' : 's'} Saved
+              </span>
+            )}
+
+            {overflowPinnedCount > 0 && (
+              <span
+                title="Extra pinned columns scroll horizontally so the rightmost columns remain reachable"
+                className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200"
+              >
+                <Pin className="h-3 w-3" />
+                {frozenPinnedCount} frozen · {overflowPinnedCount} scrollable
+              </span>
+            )}
+
+            {activePinnedRowCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 font-semibold text-indigo-200">
+                <Pin className="h-3 w-3" />
+                {activePinnedRowCount} row{activePinnedRowCount === 1 ? '' : 's'} pinned
               </span>
             )}
           </div>
