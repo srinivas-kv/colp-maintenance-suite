@@ -15,7 +15,7 @@ interface IncomingMessage {
 }
 
 const SYSTEM_INSTRUCTION = `You are COLP Assistant, an expert automotive SQL assistant for COLP Data Hub supporting ALL T1 / COLP database tables.
-Your job is to inspect user instructions and attached screenshots (T1 database tables, spreadsheets, GitLab tickets, build-and-price screens, trim/package/option/color/pricing tables, or SQL diffs) and generate accurate SELECT, INSERT, UPDATE, or DELETE queries.
+Your job is to inspect user instructions and attached screenshots (T1 database tables, browser URLs, spreadsheets, GitLab tickets, build-and-price screens, trim/package/option/color/pricing tables, or SQL diffs) and generate accurate SELECT, INSERT, UPDATE, or DELETE queries.
 
 HOW TO HANDLE TABLES (TWO MODES):
 
@@ -34,7 +34,7 @@ When the user's request/screenshot is for "fca_ore_color_lookup" or "fca_ore_dri
   * make: UPPERCASE one of "RAM", "JEEP", "CHRYSLER", "DODGE", "FIAT", "ALFA ROMEO" (or "" if unclear).
   * year: 4-digit year string (e.g. "2027").
   * base_price: DIGITS ONLY — strip "$", commas, spaces, and decimals (e.g. "$45,295" -> "45295").
-  * color_code: Uppercase paint code (e.g. "PX9", "PW7").
+  * color_code: Uppercase paint code (e.g. "PX9", "PW7", "PR6", "PD7").
   * color_type: "M", "D", "L", or "".
   * is_default: "Y", "N", or "".
   * limit: Optional integer string for UPDATE/DELETE row limit, else "".
@@ -50,13 +50,13 @@ If the screenshot/prompt refers to ANY other T1 table, requests SELECT queries, 
 GENERAL RULES:
 - Never invent values that are not visible in the screenshot or stated by the user.
 - Extract EVERY visible row accurately from multi-row screenshots.
-- If the user is asking a general question rather than requesting queries, set "rows": [] and "sql": "", and answer clearly in "reply".
+- Keep "reply" concise (1-2 sentences).
 
 OUTPUT FORMAT — Return ONLY valid JSON (no markdown code fences outside JSON):
 {
-  "reply": "Clear 1-3 sentence summary of what queries/rows were generated.",
+  "reply": "Clear 1-2 sentence summary of what queries/rows were generated.",
   "suggestedMode": "append",
-  "notes": ["Optional items the user should verify or replace (e.g. missing table name)."],
+  "notes": ["Optional items the user should verify or replace."],
   "sql": "",
   "rows": []
 }`;
@@ -163,7 +163,7 @@ export async function GET() {
     return NextResponse.json({
         ok: true,
         route: '/api/colp-assistant',
-        version: 'v2-clean-url',
+        version: 'v4-fast-vision',
         keyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
 }
@@ -193,7 +193,8 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'No messages provided.' }, { status: 400 });
         }
 
-        const recent = incomingMessages.slice(-8);
+        // Keep last 5 text turns, and attach images ONLY on the latest user turn for speed
+        const recent = incomingMessages.slice(-5);
         const contents = recent.map((msg, idx) => {
             const parts: Array<
                 { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -209,7 +210,7 @@ export async function POST(req: NextRequest) {
                 parts.push({ text: textContent });
             }
 
-            if (Array.isArray(msg.images)) {
+            if (isLast && Array.isArray(msg.images)) {
                 for (const img of msg.images) {
                     if (img?.base64 && img?.mimeType) {
                         parts.push({
@@ -237,10 +238,10 @@ export async function POST(req: NextRequest) {
             new Set(
                 [
                     configuredModel,
-                    'gemini-3.5-flash-lite',
-                    'gemini-3.8-flash',
-                    'gemini-4-hydrogen',
                     'gemini-2.5-flash-lite',
+                    'gemini-3.5-flash-lite',
+                    'gemini-2.5-flash',
+                    'gemini-3.8-flash',
                 ].filter(Boolean) as string[]
             )
         );
@@ -254,23 +255,47 @@ export async function POST(req: NextRequest) {
         for (const model of candidateModels) {
             const geminiUrl = baseUrl + encodeURIComponent(model) + ':generateContent';
 
-            const geminiRes = await fetch(geminiUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-goog-api-key': apiKey,
-                },
-                body: JSON.stringify({
-                    systemInstruction: {
-                        parts: [{ text: SYSTEM_INSTRUCTION }],
+            const generationConfig: Record<string, unknown> = {
+                responseMimeType: 'application/json',
+                maxOutputTokens: 4096,
+            };
+
+            // Disable slow multi-step thinking on 2.5-flash so vision extraction finishes in 3-6s
+            if (model === 'gemini-2.5-flash') {
+                generationConfig.thinkingConfig = { thinkingBudget: 0 };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 22000);
+
+            let geminiRes: Response;
+            try {
+                geminiRes = await fetch(geminiUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': apiKey,
                     },
-                    contents,
-                    generationConfig: {
-                        responseMimeType: 'application/json',
-                        maxOutputTokens: 8192,
-                    },
-                }),
-            });
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        systemInstruction: {
+                            parts: [{ text: SYSTEM_INSTRUCTION }],
+                        },
+                        contents,
+                        generationConfig,
+                    }),
+                });
+            } catch (fetchErr) {
+                clearTimeout(timer);
+                lastStatus = 504;
+                lastErrorMessage =
+                    fetchErr instanceof Error && fetchErr.name === 'AbortError'
+                        ? `Model ${model} timed out after 22s`
+                        : 'Network error reaching Gemini API';
+                continue;
+            } finally {
+                clearTimeout(timer);
+            }
 
             if (!geminiRes.ok) {
                 const errPayload = await geminiRes.json().catch(() => null);
@@ -278,7 +303,7 @@ export async function POST(req: NextRequest) {
                 lastErrorMessage =
                     errPayload?.error?.message || `Gemini API error (HTTP ${geminiRes.status})`;
 
-                if ([404, 429, 500, 503].includes(geminiRes.status)) {
+                if ([404, 429, 500, 502, 503, 504].includes(geminiRes.status)) {
                     continue;
                 }
                 return NextResponse.json({ error: lastErrorMessage }, { status: geminiRes.status });
