@@ -1,415 +1,375 @@
 import { NextRequest, NextResponse } from 'next/server';
-import http from 'node:http';
-import https from 'node:https';
-import tls from 'node:tls';
+import { ActionType, ColpRow, MAKES, TableName } from '@/types/colp';
 
 export const maxDuration = 60;
-export const preferredRegion = 'bom1';
 
-const PS_USER_AGENT =
-    'Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.4522';
-
-const keepAliveHttpAgent = new http.Agent({
-    keepAlive: true,
-    maxSockets: 16,
-});
-
-const keepAliveHttpsAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 16,
-    minVersion: 'TLSv1.2',
-    maxVersion: 'TLSv1.2',
-});
-
-interface FetchResult {
-    ok: boolean;
-    status: number;
-    contentType: string;
-    buffer?: Buffer;
-    error?: string;
+interface IncomingImage {
+    mimeType: string;
+    base64: string;
 }
 
-const FRONTHERO_PARAMS = 'pov=fronthero&width=456&height=200&bkgrnd=transparent&resp=png&cut=';
+interface IncomingMessage {
+    role: 'user' | 'assistant';
+    text: string;
+    images?: IncomingImage[];
+}
 
-function cleanRawUrl(rawUrl: string): string {
-    let normalized = rawUrl
+const SYSTEM_INSTRUCTION = `You are COLP Assistant, a precise automotive SQL assistant for COLP Data Hub supporting ALL T1 / COLP database tables.
+
+CORE BEHAVIOR:
+- Follow the user's exact instruction. Never invent changes, tables, or values the user did not ask for.
+- If the user sent a text message WITHOUT an image, NEVER mention "analyzing a screenshot"—respond directly to their text instruction.
+- When the user refers to "the current table", "current color table", "current drivetype table", or "these rows", read [Current Data Grid Snapshot] and build the exact query using those row values (make, model, year, trim, drive_type, cab_style, color_code, etc.).
+
+HOW TO HANDLE FOLLOW-UP MODIFICATIONS:
+When the user asks to modify, edit, update, fix, add to, or remove from previous output or the current Data Grid:
+1. Inspect [Previously Generated Grid Rows JSON], [Previously Generated SQL], and [Current Data Grid Snapshot] in the conversation history.
+2. Keep ALL existing rows, columns, WHERE conditions, and table names intact EXCEPT the exact fields/rows the user asked to modify.
+3. If modifying rows already in the Data Grid, set "suggestedMode": "replace" and return the complete updated array of rows so the Data Grid updates cleanly without duplicates.
+4. If modifying custom SQL or generating a SELECT query, return the complete SQL in "sql".
+
+TWO OUTPUT MODES:
+
+MODE 1 — BUILT-IN DATA GRID TABLES (Auto-fills the app's Data Grid):
+1. "fca_ore_color_lookup"
+   Columns: make, model, year, trim_desc, drive_type, cab_style, color_code, color_description, color_type, is_default (+ optional customCdnPath, t1ImageUrl)
+2. "fca_ore_drivetype_lookup"
+   Columns: make, model, year, trim_desc, drive_type, cab_style, cab_style_name, seating_capacity, seating_name, doors, base_price
+
+When the request is for INSERT / UPDATE / DELETE on "fca_ore_color_lookup" or "fca_ore_drivetype_lookup" AND the user did NOT ask to skip filling/pasting into the table/grid:
+- Populate "rows" with all extracted/modified rows.
+- If the user also requested a SELECT query or queries for other tables, include those in "sql".
+- Row rules:
+  * action: "INSERT", "UPDATE", or "DELETE".
+  * table: "fca_ore_color_lookup" or "fca_ore_drivetype_lookup".
+  * make: UPPERCASE one of "RAM", "JEEP", "CHRYSLER", "DODGE", "FIAT", "ALFA ROMEO" (or "" if unclear).
+  * year: 4-digit year string (e.g. "2027").
+  * base_price: DIGITS ONLY — strip "$", commas, spaces, and decimals (e.g. "$45,295" -> "45295").
+  * color_code: Uppercase paint code (e.g. "PX9", "PW7", "PR6", "PD7").
+  * color_type: "M", "D", "L", or "".
+  * is_default: "Y", "N", or "".
+  * limit: Optional integer string for UPDATE/DELETE row limit, else "".
+  * updateSet: For "INSERT" and "DELETE", ALWAYS {}. For "UPDATE", put WHERE fields in the row columns and ONLY the updated columns in "updateSet" (e.g. {"base_price": "46500"}).
+
+MODE 2 — DIRECT SQL ONLY (SELECT queries, all other T1 tables, OR when user says "don't fill/paste in table/grid"):
+- Set "rows": [].
+- Write clean, complete MySQL / SQL statements (SELECT, DELETE, UPDATE, INSERT) directly in "sql".
+- Use exact table and column names from [Current Data Grid Snapshot], the user, or screenshot; if table name is missing, use <table_name> and note it in "notes".
+
+OUTPUT FORMAT — Return ONLY valid JSON:
+{
+  "reply": "Clear 1-2 sentence confirmation of the exact change or generated queries.",
+  "suggestedMode": "append",
+  "notes": [],
+  "sql": "",
+  "rows": []
+}`;
+
+const VALID_ACTIONS = new Set<ActionType>(['INSERT', 'UPDATE', 'DELETE']);
+const VALID_TABLES = new Set<TableName>(['fca_ore_color_lookup', 'fca_ore_drivetype_lookup']);
+
+function cleanStr(val: unknown): string {
+    if (typeof val === 'number') return String(val);
+    return typeof val === 'string' ? val.trim() : '';
+}
+
+function normalizeMake(raw: string): string {
+    const upper = raw.trim().toUpperCase();
+    if (!upper) return '';
+    if (MAKES.includes(upper)) return upper;
+    if (upper.includes('ALFA')) return 'ALFA ROMEO';
+    if (upper.includes('RAM')) return 'RAM';
+    if (upper.includes('JEEP') || upper.includes('WAGONEER')) return 'JEEP';
+    if (upper.includes('CHRYSLER')) return 'CHRYSLER';
+    if (upper.includes('DODGE')) return 'DODGE';
+    if (upper.includes('FIAT')) return 'FIAT';
+    return '';
+}
+
+function normalizeBasePrice(raw: string): string {
+    const beforeDecimal = raw.split('.')[0] || '';
+    return beforeDecimal.replace(/\D/g, '');
+}
+
+function sanitizeRow(raw: Record<string, unknown>): Omit<ColpRow, 'id'> {
+    const rawAction = cleanStr(raw.action).toUpperCase() as ActionType;
+    const action: ActionType | '' = VALID_ACTIONS.has(rawAction) ? rawAction : '';
+
+    const rawTable = cleanStr(raw.table).toLowerCase() as TableName;
+    const table: TableName | '' = VALID_TABLES.has(rawTable) ? rawTable : '';
+
+    const rawColorType = cleanStr(raw.color_type).toUpperCase();
+    const color_type = ['M', 'D', 'L'].includes(rawColorType) ? rawColorType : '';
+
+    const rawIsDefault = cleanStr(raw.is_default).toUpperCase();
+    const is_default = ['Y', 'N'].includes(rawIsDefault) ? rawIsDefault : '';
+
+    const updateSet: Record<string, string> = {};
+    if (action === 'UPDATE' && raw.updateSet && typeof raw.updateSet === 'object') {
+        for (const [k, v] of Object.entries(raw.updateSet as Record<string, unknown>)) {
+            const key = k.trim();
+            const val = cleanStr(v);
+            if (!key) continue;
+            updateSet[key] = key === 'base_price' ? normalizeBasePrice(val) : val;
+        }
+    }
+
+    return {
+        action,
+        table,
+        make: normalizeMake(cleanStr(raw.make)),
+        model: cleanStr(raw.model),
+        year: cleanStr(raw.year).replace(/\D/g, '').slice(0, 4),
+        trim_desc: cleanStr(raw.trim_desc),
+        drive_type: cleanStr(raw.drive_type),
+        cab_style: cleanStr(raw.cab_style),
+        cab_style_name: cleanStr(raw.cab_style_name),
+        seating_capacity: cleanStr(raw.seating_capacity),
+        seating_name: cleanStr(raw.seating_name),
+        doors: cleanStr(raw.doors),
+        base_price: normalizeBasePrice(cleanStr(raw.base_price)),
+        color_code: cleanStr(raw.color_code).toUpperCase(),
+        color_description: cleanStr(raw.color_description),
+        color_type,
+        is_default,
+        limit: cleanStr(raw.limit).replace(/\D/g, ''),
+        updateSet,
+        customCdnPath: cleanStr(raw.customCdnPath),
+        t1ImageUrl: cleanStr(raw.t1ImageUrl),
+    };
+}
+
+function extractJsonObject(text: string): Record<string, unknown> | null {
+    const cleaned = text
         .trim()
-        .replace(/\\\//g, '/')
-        .replace(/\\u0026/gi, '&')
-        .replace(/&amp;/gi, '&');
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
 
-    if (/^https?%3A/i.test(normalized)) {
-        try {
-            normalized = decodeURIComponent(normalized);
-        } catch {
-            // Keep original if malformed
-        }
-    }
-    return normalized;
-}
-
-function rewriteT1Url(rawUrl: string): { primary: string; doubleAmp: string } {
-    const normalized = cleanRawUrl(rawUrl);
-    const hadDoubleAmp = /&&pov=/i.test(normalized);
-
-    const qIdx = normalized.indexOf('?');
-    if (qIdx === -1) {
-        const primary = `${normalized}?${FRONTHERO_PARAMS}`;
-        return { primary, doubleAmp: primary };
-    }
-
-    const base = normalized.slice(0, qIdx);
-    const rawQuery = normalized.slice(qIdx + 1);
-
-    // Strip any existing pov, width, height, bkgrnd, resp, or cut params regardless of position
-    const keptParams = rawQuery
-        .split('&')
-        .filter((part) => {
-            if (!part) return false;
-            const eqIdx = part.indexOf('=');
-            const key = (eqIdx === -1 ? part : part.slice(0, eqIdx)).trim().toLowerCase();
-            return !['pov', 'width', 'height', 'bkgrnd', 'resp', 'cut'].includes(key);
-        });
-
-    const prefix = keptParams.length > 0 ? `${base}?${keptParams.join('&')}` : base;
-    const singleAmp = keptParams.length > 0 ? `${prefix}&${FRONTHERO_PARAMS}` : `${prefix}?${FRONTHERO_PARAMS}`;
-    const doubleAmp =
-        keptParams.length > 0 ? `${prefix}&&${FRONTHERO_PARAMS}` : `${prefix}?${FRONTHERO_PARAMS}`;
-
-    return hadDoubleAmp
-        ? { primary: doubleAmp, doubleAmp: singleAmp }
-        : { primary: singleAmp, doubleAmp };
-}
-
-function fetchViaHttp1(
-    targetUrlStr: string,
-    proxyUrlStr?: string,
-    redirectsLeft = 5
-): Promise<FetchResult> {
-    return new Promise((resolve) => {
-        let targetUrl: URL;
-        try {
-            targetUrl = new URL(targetUrlStr);
-        } catch {
-            resolve({ ok: false, status: 400, contentType: '', error: 'Invalid URL' });
-            return;
-        }
-
-        const headers: Record<string, string> = {
-            'User-Agent': PS_USER_AGENT,
-            Accept: '*/*',
-            Connection: proxyUrlStr ? 'close' : 'keep-alive',
-        };
-
-        const handleResponse = (res: http.IncomingMessage) => {
-            const status = res.statusCode || 500;
-            const statusText = res.statusMessage || '';
-
-            if (
-                [301, 302, 303, 307, 308].includes(status) &&
-                res.headers.location &&
-                redirectsLeft > 0
-            ) {
-                res.resume();
-                const nextUrl = new URL(res.headers.location, targetUrl).toString();
-                fetchViaHttp1(nextUrl, proxyUrlStr, redirectsLeft - 1).then(resolve);
-                return;
-            }
-
-            const chunks: Buffer[] = [];
-            res.on('data', (chunk: Buffer) => chunks.push(chunk));
-            res.on('end', () => {
-                const buffer = Buffer.concat(chunks);
-                const contentType = res.headers['content-type'] || 'application/octet-stream';
-
-                if (status < 200 || status >= 300) {
-                    resolve({
-                        ok: false,
-                        status,
-                        contentType,
-                        error: `HTTP ${status} ${statusText}`.trim(),
-                    });
-                    return;
-                }
-
-                if (!contentType.startsWith('image/') || buffer.byteLength === 0) {
-                    resolve({
-                        ok: false,
-                        status: 403,
-                        contentType,
-                        error: `Non-image (${contentType})`,
-                    });
-                    return;
-                }
-
-                resolve({ ok: true, status: 200, contentType, buffer });
-            });
-            res.on('error', (err) => {
-                resolve({ ok: false, status: 502, contentType: '', error: err.message });
-            });
-        };
-
-        if (proxyUrlStr) {
-            let proxyUrl: URL;
-            try {
-                proxyUrl = new URL(proxyUrlStr);
-            } catch {
-                resolve({ ok: false, status: 500, contentType: '', error: 'Invalid UPSTREAM_PROXY_URL' });
-                return;
-            }
-
-            const targetPort = Number(targetUrl.port) || 443;
-            const connectHeaders: Record<string, string> = {
-                Host: `${targetUrl.hostname}:${targetPort}`,
-            };
-
-            if (proxyUrl.username || proxyUrl.password) {
-                const auth = Buffer.from(
-                    `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`
-                ).toString('base64');
-                connectHeaders['Proxy-Authorization'] = `Basic ${auth}`;
-            }
-
-            const connectReq = http.request({
-                host: proxyUrl.hostname,
-                port: Number(proxyUrl.port) || 8080,
-                method: 'CONNECT',
-                path: `${targetUrl.hostname}:${targetPort}`,
-                headers: connectHeaders,
-                timeout: 12000,
-            });
-
-            connectReq.on('connect', (proxyRes, socket) => {
-                if (proxyRes.statusCode !== 200) {
-                    socket.destroy();
-                    resolve({
-                        ok: false,
-                        status: proxyRes.statusCode || 502,
-                        contentType: '',
-                        error: `Proxy HTTP ${proxyRes.statusCode}`,
-                    });
-                    return;
-                }
-
-                const tlsSocket = tls.connect({
-                    socket,
-                    servername: targetUrl.hostname,
-                    minVersion: 'TLSv1.2',
-                    maxVersion: 'TLSv1.2',
-                });
-
-                const req = https.request(
-                    {
-                        hostname: targetUrl.hostname,
-                        port: targetPort,
-                        path: `${targetUrl.pathname}${targetUrl.search}`,
-                        method: 'GET',
-                        headers,
-                        createConnection: () => tlsSocket,
-                        timeout: 12000,
-                    },
-                    handleResponse
-                );
-
-                req.on('timeout', () => {
-                    req.destroy();
-                    resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
-                });
-                req.on('error', (err) => {
-                    resolve({ ok: false, status: 502, contentType: '', error: err.message });
-                });
-                req.end();
-            });
-
-            connectReq.on('timeout', () => {
-                connectReq.destroy();
-                resolve({ ok: false, status: 504, contentType: '', error: 'Proxy timeout' });
-            });
-            connectReq.on('error', (err) => {
-                resolve({ ok: false, status: 502, contentType: '', error: err.message });
-            });
-            connectReq.end();
-            return;
-        }
-
-        const isHttp = targetUrl.protocol === 'http:';
-        const req = isHttp
-            ? http.request(
-                {
-                    hostname: targetUrl.hostname,
-                    port: targetUrl.port || 80,
-                    path: `${targetUrl.pathname}${targetUrl.search}`,
-                    method: 'GET',
-                    headers,
-                    agent: keepAliveHttpAgent,
-                    timeout: 10000,
-                },
-                handleResponse
-            )
-            : https.request(
-                {
-                    hostname: targetUrl.hostname,
-                    port: targetUrl.port || 443,
-                    path: `${targetUrl.pathname}${targetUrl.search}`,
-                    method: 'GET',
-                    headers,
-                    agent: keepAliveHttpsAgent,
-                    timeout: 10000,
-                },
-                handleResponse
-            );
-
-        req.on('timeout', () => {
-            req.destroy();
-            resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
-        });
-        req.on('error', (err) => {
-            resolve({ ok: false, status: 502, contentType: '', error: err.message });
-        });
-        req.end();
-    });
-}
-
-async function fetchViaExternalRelay(relayUrl: string): Promise<FetchResult> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-        const res = await fetch(relayUrl, {
-            method: 'GET',
-            headers: { Accept: 'image/png,image/*,*/*;q=0.8' },
-            cache: 'no-store',
-            signal: controller.signal,
-        });
-
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok) {
-            return { ok: false, status: res.status, contentType, error: `HTTP ${res.status}` };
+        return JSON.parse(cleaned);
+    } catch {
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        if (start !== -1 && end > start) {
+            try {
+                return JSON.parse(cleaned.slice(start, end + 1));
+            } catch {
+                return null;
+            }
         }
-
-        const arr = await res.arrayBuffer();
-        if (!contentType.startsWith('image/') || arr.byteLength === 0) {
-            return { ok: false, status: 403, contentType, error: `Non-image (${contentType})` };
-        }
-
-        return { ok: true, status: 200, contentType, buffer: Buffer.from(arr) };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Relay error';
-        return { ok: false, status: 502, contentType: '', error: msg };
-    } finally {
-        clearTimeout(timer);
+        return null;
     }
+}
+
+export async function GET() {
+    return NextResponse.json({
+        ok: true,
+        route: '/api/colp-assistant',
+        version: 'v6-verified-route',
+        keyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
 }
 
 export async function POST(req: NextRequest) {
     try {
-        const body = await req.json();
-        const inputUrl = typeof body?.url === 'string' ? body.url : '';
-        const inputRawUrl = typeof body?.rawUrl === 'string' ? body.rawUrl : '';
-        const preserveUrl = body?.preserveUrl === true;
+        const apiKey =
+            process.env.GEMINI_API_KEY?.trim() || req.headers.get('x-gemini-api-key')?.trim() || '';
 
-        if (!inputUrl && !inputRawUrl) {
-            return NextResponse.json({ error: 'Missing image URL', code: 'ERROR' }, { status: 400 });
-        }
-
-        const scraperApiKey = process.env.SCRAPER_API_KEY?.trim() || '';
-        const upstreamProxyUrl = process.env.UPSTREAM_PROXY_URL?.trim() || '';
-
-        const traces: string[] = [];
-        let lastStatus = 502;
-        let lastError = 'Failed to fetch image';
-
-        const tryStep = async (label: string, fn: () => Promise<FetchResult>) => {
-            const res = await fn();
-            if (res.ok && res.buffer) {
-                return new NextResponse(new Uint8Array(res.buffer), {
-                    status: 200,
-                    headers: {
-                        'Content-Type': res.contentType,
-                        'X-Strategy-Used': label,
-                    },
-                });
-            }
-            traces.push(`${label}:${res.status}`);
-            lastStatus = res.status;
-            lastError = res.error || `HTTP ${res.status}`;
-            return null;
-        };
-
-        // Exact URL mode (used by Color Codes section — zero URL formatting/rewriting)
-        if (preserveUrl) {
-            const exactUrl = inputUrl.trim();
-
-            if (scraperApiKey) {
-                const scraperTarget = `https://api.scraperapi.com/?api_key=${encodeURIComponent(
-                    scraperApiKey
-                )}&url=${encodeURIComponent(exactUrl)}`;
-                const hit = await tryStep('scraperapi', () => fetchViaExternalRelay(scraperTarget));
-                if (hit) return hit;
-            }
-
-            if (upstreamProxyUrl) {
-                const hit = await tryStep('upstream-proxy', () =>
-                    fetchViaHttp1(exactUrl, upstreamProxyUrl)
-                );
-                if (hit) return hit;
-            }
-
-            const exactHit = await tryStep('ps-http1', () => fetchViaHttp1(exactUrl));
-            if (exactHit) return exactHit;
-
-            const isBlocked = lastStatus === 403 || lastStatus === 429;
+        if (!apiKey) {
             return NextResponse.json(
                 {
-                    error: `${lastError} [${traces.join(', ')}]`,
-                    code: lastStatus === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
+                    error:
+                        'Gemini API key not configured. Add GEMINI_API_KEY in .env.local or Vercel Environment Variables.',
+                    code: 'MISSING_API_KEY',
                 },
-                { status: lastStatus || 502 }
+                { status: 400 }
             );
         }
 
-        // Standard Vehicle Image mode (always strips old pov/width/height and applies fronthero 456x200)
-        const { primary: rewrittenUrl, doubleAmp: altRewrittenUrl } = rewriteT1Url(
-            inputRawUrl || inputUrl
+        const body = await req.json();
+        const incomingMessages: IncomingMessage[] = Array.isArray(body?.messages) ? body.messages : [];
+        const currentGridContext =
+            typeof body?.currentGridContext === 'string' ? body.currentGridContext.trim() : '';
+
+        if (incomingMessages.length === 0) {
+            return NextResponse.json({ error: 'No messages provided.' }, { status: 400 });
+        }
+
+        const recent = incomingMessages.slice(-6);
+        const contents = recent.map((msg, idx) => {
+            const parts: Array<
+                { text: string } | { inlineData: { mimeType: string; data: string } }
+            > = [];
+
+            const isLast = idx === recent.length - 1;
+            let textContent = (msg.text || '').trim();
+            if (isLast && currentGridContext) {
+                textContent = `${textContent || 'Process the request.'
+                    }\n\n[Current Data Grid Snapshot]:\n${currentGridContext}`;
+            }
+            if (textContent) {
+                parts.push({ text: textContent });
+            }
+
+            if (isLast && Array.isArray(msg.images)) {
+                for (const img of msg.images) {
+                    if (img?.base64 && img?.mimeType) {
+                        parts.push({
+                            inlineData: {
+                                mimeType: img.mimeType,
+                                data: img.base64,
+                            },
+                        });
+                    }
+                }
+            }
+
+            if (parts.length === 0) {
+                parts.push({ text: 'Process the attached image.' });
+            }
+
+            return {
+                role: msg.role === 'assistant' ? 'model' : 'user',
+                parts,
+            };
+        });
+
+        const configuredModel = process.env.GEMINI_MODEL?.trim();
+        const candidateModels = Array.from(
+            new Set(
+                [
+                    configuredModel,
+                    'gemini-3.5-flash-lite',
+                    'gemini-3.8-flash',
+                    'gemini-2.5-flash-lite',
+                    'gemini-2.5-flash',
+                ].filter(Boolean) as string[]
+            )
         );
-        const cleanedRawUrl = inputRawUrl ? cleanRawUrl(inputRawUrl) : cleanRawUrl(inputUrl);
 
-        if (scraperApiKey) {
-            const scraperTarget = `https://api.scraperapi.com/?api_key=${encodeURIComponent(
-                scraperApiKey
-            )}&url=${encodeURIComponent(rewrittenUrl)}`;
-            const hit = await tryStep('scraperapi', () => fetchViaExternalRelay(scraperTarget));
-            if (hit) return hit;
+        let lastErrorMessage = 'AI model request failed.';
+        let lastStatus = 502;
+
+        const baseUrl =
+            ['https:/', 'generativelanguage.googleapis.com', 'v1beta', 'models'].join('/') + '/';
+
+        for (const model of candidateModels) {
+            const geminiUrl = baseUrl + encodeURIComponent(model) + ':generateContent';
+
+            const generationConfig: Record<string, unknown> = {
+                responseMimeType: 'application/json',
+                maxOutputTokens: 4096,
+            };
+
+            if (model === 'gemini-2.5-flash') {
+                generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+            } else if (model === 'gemini-3.8-flash') {
+                generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 25000);
+
+            let geminiRes: Response;
+            try {
+                geminiRes = await fetch(geminiUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': apiKey,
+                    },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        systemInstruction: {
+                            parts: [{ text: SYSTEM_INSTRUCTION }],
+                        },
+                        contents,
+                        generationConfig,
+                    }),
+                });
+            } catch (fetchErr) {
+                clearTimeout(timer);
+                lastStatus = 504;
+                lastErrorMessage =
+                    fetchErr instanceof Error && fetchErr.name === 'AbortError'
+                        ? `Model ${model} timed out after 25s`
+                        : 'Network error reaching Gemini API';
+                continue;
+            } finally {
+                clearTimeout(timer);
+            }
+
+            if (!geminiRes.ok) {
+                const errPayload = await geminiRes.json().catch(() => null);
+                lastStatus = geminiRes.status;
+                lastErrorMessage =
+                    errPayload?.error?.message || `Gemini API error (HTTP ${geminiRes.status})`;
+
+                if ([404, 429, 500, 502, 503, 504].includes(geminiRes.status)) {
+                    continue;
+                }
+                return NextResponse.json({ error: lastErrorMessage }, { status: geminiRes.status });
+            }
+
+            const data = await geminiRes.json();
+            const responseParts: Array<{ text?: string; thought?: boolean }> =
+                data?.candidates?.[0]?.content?.parts || [];
+
+            const rawText = responseParts
+                .filter((p) => typeof p.text === 'string' && !p.thought)
+                .map((p) => p.text)
+                .join('')
+                .trim();
+
+            if (!rawText) {
+                lastErrorMessage = 'Model returned an empty response.';
+                continue;
+            }
+
+            const parsed = extractJsonObject(rawText);
+            if (!parsed) {
+                return NextResponse.json({
+                    reply: rawText,
+                    suggestedMode: 'append',
+                    notes: [],
+                    sql: '',
+                    rows: [],
+                    modelUsed: model,
+                });
+            }
+
+            const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+            const sanitizedRows = rawRows
+                .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+                .map((r) => sanitizeRow(r));
+
+            const sql = cleanStr(parsed.sql);
+
+            const notes = Array.isArray(parsed.notes)
+                ? parsed.notes.map((n) => cleanStr(n)).filter(Boolean)
+                : [];
+
+            return NextResponse.json({
+                reply:
+                    cleanStr(parsed.reply) ||
+                    (sanitizedRows.length > 0
+                        ? `Updated ${sanitizedRows.length} row(s) in your Data Grid.`
+                        : sql
+                            ? 'Generated your SQL queries below.'
+                            : 'Done.'),
+                suggestedMode: parsed.suggestedMode === 'replace' ? 'replace' : 'append',
+                notes,
+                sql,
+                rows: sanitizedRows,
+                modelUsed: model,
+            });
         }
 
-        if (upstreamProxyUrl) {
-            const hit = await tryStep('upstream-proxy', () =>
-                fetchViaHttp1(rewrittenUrl, upstreamProxyUrl)
-            );
-            if (hit) return hit;
-        }
-
-        const psHit = await tryStep('ps-http1', () => fetchViaHttp1(rewrittenUrl));
-        if (psHit) return psHit;
-
-        if (altRewrittenUrl && altRewrittenUrl !== rewrittenUrl) {
-            const altHit = await tryStep('ps-alt-amp', () => fetchViaHttp1(altRewrittenUrl));
-            if (altHit) return altHit;
-        }
-
-        if (cleanedRawUrl && cleanedRawUrl !== rewrittenUrl && cleanedRawUrl !== altRewrittenUrl) {
-            const rawHit = await tryStep('ps-raw', () => fetchViaHttp1(cleanedRawUrl));
-            if (rawHit) return rawHit;
-        }
-
-        const isBlocked = lastStatus === 403 || lastStatus === 429;
-        return NextResponse.json(
-            {
-                error: `${lastError} [${traces.join(', ')}]`,
-                code: lastStatus === 404 ? 'NOT_FOUND' : isBlocked ? 'BLOCKED' : 'ERROR',
-            },
-            { status: lastStatus || 502 }
-        );
-    } catch {
-        return NextResponse.json({ error: 'Invalid request body', code: 'ERROR' }, { status: 400 });
+        return NextResponse.json({ error: lastErrorMessage }, { status: lastStatus || 502 });
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected server error';
+        return NextResponse.json({ error: msg }, { status: 500 });
     }
 }
