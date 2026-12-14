@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronDown,
   Copy,
   Crosshair,
   ImageDown,
@@ -35,6 +36,10 @@ interface CellCoord {
   r: number;
   c: number;
 }
+
+type NullableCellCoord = CellCoord | null;
+type NullableTable = HTMLTableElement | null;
+type NullableDiv = HTMLDivElement | null;
 
 interface JumpSection {
   id: string;
@@ -80,6 +85,14 @@ const ACTION_STYLES: Record<ActionType | '', string> = {
   DELETE: 'text-rose-800 bg-rose-100/90',
 };
 
+const SELECT_OPTIONS: Record<string, string[]> = {
+  action: ['', 'INSERT', 'UPDATE', 'DELETE'],
+  table: ['', 'fca_ore_color_lookup', 'fca_ore_drivetype_lookup'],
+  make: ['', ...MAKES],
+  color_type: ['', 'M', 'D', 'L'],
+  is_default: ['', 'Y', 'N'],
+};
+
 const FIXED_WIDTH_COLS = new Set(['customCdnPath', 't1ImageUrl']);
 const SELECT_COLS = new Set(['action', 'table', 'make', 'color_type', 'is_default']);
 
@@ -98,16 +111,19 @@ export function BulkGrid({
   const [pinnedCols, setPinnedCols] = useState<string[]>([]);
 
   // Excel-style multi-cell selection state
-  const [selAnchor, setSelAnchor] = useState<CellCoord | null>(null);
-  const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
+  const [selAnchor, setSelAnchor] = useState<NullableCellCoord>(null);
+  const [selFocus, setSelFocus] = useState<NullableCellCoord>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
+
+  // Open dropdown cell state (opened via chevron click, double-click, or Enter)
+  const [openDropdownCell, setOpenDropdownCell] = useState<NullableCellCoord>(null);
 
   // Horizontal scroll progress & active jump section
   const [scrollPercent, setScrollPercent] = useState(0);
   const [activeSection, setActiveSection] = useState<string>('core');
 
-  const tableRef = useRef<HTMLTableElement | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<NullableTable>(null);
+  const scrollRef = useRef<NullableDiv>(null);
 
   const visibleCols = useMemo(() => {
     return GRID_COLS.filter((c) => {
@@ -161,7 +177,7 @@ export function BulkGrid({
         if (len > maxContentLen) maxContentLen = len;
       }
 
-      const contentWidth = Math.ceil(maxContentLen * 8.5 + 38);
+      const contentWidth = Math.ceil(maxContentLen * 8.5 + 42);
       widths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
     }
     return widths;
@@ -280,6 +296,18 @@ export function BulkGrid({
     return () => window.removeEventListener('mouseup', handleMouseUp);
   }, []);
 
+  // Close open dropdown menu when clicking outside the table
+  useEffect(() => {
+    if (!openDropdownCell) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (tableRef.current && !tableRef.current.contains(e.target as Node)) {
+        setOpenDropdownCell(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutsideClick);
+    return () => window.removeEventListener('mousedown', handleOutsideClick);
+  }, [openDropdownCell]);
+
   const assignCellValue = useCallback((updated: ColpRow, key: keyof ColpRow, clean: string) => {
     if (key === 'action') {
       const upper = clean.toUpperCase();
@@ -287,17 +315,22 @@ export function BulkGrid({
         updated.action = upper as ActionType | '';
       }
     } else if (key === 'table') {
-      if (
-        clean === '' ||
-        clean === 'fca_ore_color_lookup' ||
-        clean === 'fca_ore_drivetype_lookup'
-      ) {
-        updated.table = clean as TableName | '';
+      const lower = clean.toLowerCase();
+      if (lower === '') {
+        updated.table = '';
+      } else if (lower === 'fca_ore_color_lookup' || lower === 'color') {
+        updated.table = 'fca_ore_color_lookup';
+      } else if (lower === 'fca_ore_drivetype_lookup' || lower === 'drivetype') {
+        updated.table = 'fca_ore_drivetype_lookup';
       }
     } else if (key === 'make') {
       const upper = clean.toUpperCase();
-      if (upper === '' || MAKES.includes(upper)) {
+      if (upper === '') {
+        updated.make = '';
+      } else if (MAKES.includes(upper)) {
         updated.make = upper;
+      } else if (upper.includes('ALFA')) {
+        updated.make = 'ALFA ROMEO';
       }
     } else if (key === 'color_type') {
       const upper = clean.toUpperCase();
@@ -306,8 +339,12 @@ export function BulkGrid({
       }
     } else if (key === 'is_default') {
       const upper = clean.toUpperCase();
-      if (upper === '' || ['Y', 'N'].includes(upper)) {
-        updated.is_default = upper;
+      if (upper === '') {
+        updated.is_default = '';
+      } else if (upper === 'Y' || upper === 'YES' || upper === '1' || upper === 'TRUE') {
+        updated.is_default = 'Y';
+      } else if (upper === 'N' || upper === 'NO' || upper === '0' || upper === 'FALSE') {
+        updated.is_default = 'N';
       }
     } else if (key === 'base_price') {
       updated.base_price = formatBasePrice(clean);
@@ -365,10 +402,9 @@ export function BulkGrid({
     [selRange, selectedCellCount, visibleCols, setRows, assignCellValue]
   );
 
-  // Global Ctrl+C for copying 1 or multiple selected cells
+  // Global Ctrl+C & Delete/Backspace for selected cells (including dropdown columns)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
       if (!selRange) return;
 
       const active = document.activeElement as HTMLElement | null;
@@ -379,38 +415,65 @@ export function BulkGrid({
         !tableRef.current.contains(active);
 
       if (isOutsideTable) return;
+      if (active && active.closest('tr[data-update-set-row="true"]')) return;
 
       const inputEl = active as HTMLInputElement | HTMLTextAreaElement | null;
-      const isTextHighlighted =
-        inputEl &&
-        (inputEl.tagName === 'INPUT' || inputEl.tagName === 'TEXTAREA') &&
-        inputEl.selectionStart !== null &&
-        inputEl.selectionEnd !== null &&
-        inputEl.selectionStart !== inputEl.selectionEnd;
+      const isTextInput =
+        inputEl && (inputEl.tagName === 'INPUT' || inputEl.tagName === 'TEXTAREA');
 
-      if (selectedCellCount === 1 && isTextHighlighted) return;
+      // Copy (Ctrl+C / Cmd+C)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const isTextHighlighted =
+          isTextInput &&
+          inputEl.selectionStart !== null &&
+          inputEl.selectionEnd !== null &&
+          inputEl.selectionStart !== inputEl.selectionEnd;
 
-      e.preventDefault();
-      const lines: string[] = [];
-      for (let r = selRange.minR; r <= selRange.maxR; r++) {
-        const row = rows[r];
-        if (!row) continue;
-        const vals: string[] = [];
-        for (let c = selRange.minC; c <= selRange.maxC; c++) {
-          const col = visibleCols[c];
-          if (!col) continue;
-          vals.push(String(row[col.key] ?? ''));
+        if (selectedCellCount === 1 && isTextHighlighted) return;
+
+        e.preventDefault();
+        const lines: string[] = [];
+        for (let r = selRange.minR; r <= selRange.maxR; r++) {
+          const row = rows[r];
+          if (!row) continue;
+          const vals: string[] = [];
+          for (let c = selRange.minC; c <= selRange.maxC; c++) {
+            const col = visibleCols[c];
+            if (!col) continue;
+            vals.push(String(row[col.key] ?? ''));
+          }
+          lines.push(vals.join('\t'));
         }
-        lines.push(vals.join('\t'));
+        navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
+        return;
       }
-      navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
+
+      // Clear selected cells on Delete or Backspace (when not typing inside a single text input)
+      if ((e.key === 'Delete' || e.key === 'Backspace') && (!isTextInput || selectedCellCount > 1)) {
+        e.preventDefault();
+        setOpenDropdownCell(null);
+        setRows((prev) => {
+          const next = [...prev];
+          for (let r = selRange.minR; r <= selRange.maxR; r++) {
+            if (!next[r]) continue;
+            const updated = { ...next[r] };
+            for (let c = selRange.minC; c <= selRange.maxC; c++) {
+              const colDef = visibleCols[c];
+              if (!colDef) continue;
+              assignCellValue(updated, colDef.key, '');
+            }
+            next[r] = updated;
+          }
+          return next;
+        });
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selRange, selectedCellCount, rows, visibleCols]);
+  }, [selRange, selectedCellCount, rows, visibleCols, setRows, assignCellValue]);
 
-  // Global Ctrl+V for pasting across 1 or multiple selected cells
+  // Global Ctrl+V for pasting across 1 or multiple selected cells (including dropdown columns)
   useEffect(() => {
     const handleGlobalPaste = (e: ClipboardEvent) => {
       if (!selRange) return;
@@ -440,6 +503,7 @@ export function BulkGrid({
         active?.tagName !== 'INPUT'
       ) {
         e.preventDefault();
+        setOpenDropdownCell(null);
         applyPasteData(raw, selRange.minR, selRange.minC);
       }
     };
@@ -504,8 +568,8 @@ export function BulkGrid({
 
   return (
     <section className="space-y-3">
-    {/* Grid Action Toolbar */}
-    <div className="sticky top-[64px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3.5 py-2.5 shadow-lg shadow-slate-300/50">
+      {/* Grid Action Toolbar */}
+      <div className="sticky top-[64px] z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3.5 py-2.5 shadow-lg shadow-slate-300/50">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
             <Layers className="h-3.5 w-3.5 text-indigo-600" />
@@ -615,8 +679,8 @@ export function BulkGrid({
         </div>
       </div>
 
-    {/* Main Grid Card */}
-   <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
+      {/* Main Grid Card */}
+      <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
         {/* Horizontal Scroll Progress Rail */}
         <div className="h-1 w-full bg-slate-200">
           <div
@@ -736,6 +800,9 @@ export function BulkGrid({
                         const w = colWidths[col.key] ?? col.pxWidth;
                         const cellSelected = isCellSelected(rIdx, cIdx);
                         const anchor = isAnchorCell(rIdx, cIdx);
+                        const isSelectCol = SELECT_COLS.has(col.key);
+                        const isDropdownOpen =
+                          openDropdownCell?.r === rIdx && openDropdownCell?.c === cIdx;
 
                         let cellHighlight = '';
                         if (cellSelected && selectedCellCount > 1) {
@@ -748,6 +815,15 @@ export function BulkGrid({
                           cellHighlight = stickyBaseBg;
                         }
 
+                        const dropdownTextStyle =
+                          col.key === 'action'
+                            ? cellSelected && selectedCellCount > 1
+                              ? 'text-violet-950 font-bold'
+                              : `${ACTION_STYLES[row.action]} font-bold`
+                            : col.key === 'make'
+                            ? 'font-semibold text-slate-900'
+                            : 'font-medium text-slate-800';
+
                         return (
                           <td
                             key={col.key}
@@ -757,6 +833,12 @@ export function BulkGrid({
                               ...(isPinned ? { left: pinnedOffsets[col.key] } : {}),
                             }}
                             onMouseDown={(e) => {
+                              if (
+                                openDropdownCell &&
+                                (openDropdownCell.r !== rIdx || openDropdownCell.c !== cIdx)
+                              ) {
+                                setOpenDropdownCell(null);
+                              }
                               if (e.shiftKey && selAnchor) {
                                 setSelFocus({ r: rIdx, c: cIdx });
                               } else {
@@ -770,77 +852,70 @@ export function BulkGrid({
                                 setSelFocus({ r: rIdx, c: cIdx });
                               }
                             }}
-                            className={`border-r border-slate-300 p-0 ${cellHighlight} ${
-                              isPinned
-                                ? 'sticky z-10 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.18)]'
-                                : ''
-                            }`}
+                            className={`relative border-r border-slate-300 p-0 ${cellHighlight} ${
+                              isDropdownOpen ? 'z-30' : isPinned ? 'sticky z-10' : ''
+                            } ${isPinned ? 'shadow-[3px_0_6px_-2px_rgba(15,23,42,0.18)]' : ''}`}
                           >
-                            {col.key === 'action' ? (
-                              <select
-                                value={row.action}
-                                onChange={(e) =>
-                                  updateRow(row.id, { action: e.target.value as ActionType | '' })
-                                }
-                                className={`w-full px-2.5 py-2 font-bold outline-none ${
-                                  cellSelected && selectedCellCount > 1
-                                    ? 'bg-transparent text-violet-950'
-                                    : ACTION_STYLES[row.action]
-                                }`}
+                            {isSelectCol ? (
+                              <div
+                                tabIndex={0}
+                                onDoubleClick={() => setOpenDropdownCell({ r: rIdx, c: cIdx })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
+                                    e.preventDefault();
+                                    setOpenDropdownCell(
+                                      isDropdownOpen ? null : { r: rIdx, c: cIdx }
+                                    );
+                                  } else if (e.key === 'Escape' && isDropdownOpen) {
+                                    e.preventDefault();
+                                    setOpenDropdownCell(null);
+                                  }
+                                }}
+                                className={`flex min-h-[36px] w-full cursor-cell items-center justify-between gap-1 px-2.5 py-2 outline-none ${dropdownTextStyle}`}
                               >
-                                <option value=""></option>
-                                <option value="INSERT">INSERT</option>
-                                <option value="UPDATE">UPDATE</option>
-                                <option value="DELETE">DELETE</option>
-                              </select>
-                            ) : col.key === 'table' ? (
-                              <select
-                                value={row.table}
-                                onChange={(e) =>
-                                  updateRow(row.id, { table: e.target.value as TableName | '' })
-                                }
-                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
-                              >
-                                <option value=""></option>
-                                <option value="fca_ore_color_lookup">fca_ore_color_lookup</option>
-                                <option value="fca_ore_drivetype_lookup">
-                                  fca_ore_drivetype_lookup
-                                </option>
-                              </select>
-                            ) : col.key === 'make' ? (
-                              <select
-                                value={row.make}
-                                onChange={(e) => updateRow(row.id, { make: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 font-semibold text-slate-900 outline-none"
-                              >
-                                <option value=""></option>
-                                {MAKES.map((m) => (
-                                  <option key={m} value={m}>
-                                    {m}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : col.key === 'color_type' ? (
-                              <select
-                                value={row.color_type}
-                                onChange={(e) => updateRow(row.id, { color_type: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
-                              >
-                                <option value=""></option>
-                                <option value="M">M</option>
-                                <option value="D">D</option>
-                                <option value="L">L</option>
-                              </select>
-                            ) : col.key === 'is_default' ? (
-                              <select
-                                value={row.is_default}
-                                onChange={(e) => updateRow(row.id, { is_default: e.target.value })}
-                                className="w-full bg-transparent px-2.5 py-2 font-medium text-slate-800 outline-none"
-                              >
-                                <option value=""></option>
-                                <option value="Y">Y</option>
-                                <option value="N">N</option>
-                              </select>
+                                <span className="truncate">{val || '\u00A0'}</span>
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  onMouseDown={(e) => {
+                                    e.stopPropagation();
+                                    setSelAnchor({ r: rIdx, c: cIdx });
+                                    setSelFocus({ r: rIdx, c: cIdx });
+                                    setOpenDropdownCell(
+                                      isDropdownOpen ? null : { r: rIdx, c: cIdx }
+                                    );
+                                  }}
+                                  title={`Select ${col.label}`}
+                                  className="shrink-0 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-700"
+                                >
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                </button>
+
+                                {isDropdownOpen && (
+                                  <div
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    className="absolute left-0 top-full z-50 mt-0.5 max-h-52 min-w-full overflow-y-auto rounded-xl border border-slate-300 bg-white py-1 shadow-xl shadow-slate-900/20"
+                                  >
+                                    {(SELECT_OPTIONS[col.key] || ['']).map((opt) => (
+                                      <button
+                                        key={opt || '__empty__'}
+                                        type="button"
+                                        onClick={() => {
+                                          updateRow(row.id, { [col.key]: opt });
+                                          setOpenDropdownCell(null);
+                                        }}
+                                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition hover:bg-indigo-50 hover:text-indigo-800 ${
+                                          val === opt
+                                            ? 'bg-indigo-100/80 font-bold text-indigo-900'
+                                            : 'font-medium text-slate-700'
+                                        }`}
+                                      >
+                                        <span>{opt || '(Blank)'}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             ) : (
                               <input
                                 value={val}

@@ -29,11 +29,18 @@ import {
 import { AssistantAttachment, AssistantChatMessage, ColpRow } from '@/types/colp';
 import { buildOrderedSql, downloadFile, getNextRowId } from '@/lib/colp-engine';
 
+type ApplyMode = 'append' | 'replace';
+type NullableApplyMode = ApplyMode | null;
+type NullableString = string | null;
+type NullableAttachment = AssistantAttachment | null;
+type NullableInput = HTMLInputElement | null;
+type NullableDiv = HTMLDivElement | null;
+
 interface ColpAssistantProps {
   currentRows: ColpRow[];
   messages: AssistantChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<AssistantChatMessage[]>>;
-  onApplyRows: (rows: ColpRow[], mode: 'append' | 'replace') => void;
+  onApplyRows: (rows: ColpRow[], mode: ApplyMode) => void;
   onOpenGrid: () => void;
 }
 
@@ -118,10 +125,10 @@ function buildCompactGridContext(rows: ColpRow[]): string {
   );
   if (nonEmpty.length === 0) return '';
   return nonEmpty
-    .slice(0, 15)
+    .slice(0, 20)
     .map(
       (r, i) =>
-        `Row ${i + 1}: action=${r.action}, table=${r.table}, make=${r.make}, model=${r.model}, year=${r.year}, trim=${r.trim_desc}, drive=${r.drive_type}, price=${r.base_price}, color=${r.color_code} (${r.color_description})`
+        `Row ${i + 1}: action=${r.action}, table=${r.table}, make=${r.make}, model=${r.model}, year=${r.year}, trim=${r.trim_desc}, drive=${r.drive_type}, cab=${r.cab_style}, price=${r.base_price}, color=${r.color_code} (${r.color_description}), color_type=${r.color_type}, is_default=${r.is_default}, updateSet=${JSON.stringify(r.updateSet || {})}`
     )
     .join('\n');
 }
@@ -134,7 +141,6 @@ async function openAttachmentInNewTab(att: AssistantAttachment) {
     window.open(blobUrl, '_blank', 'noopener,noreferrer');
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
   } catch {
-    // Fallback if Blob conversion fails
     const win = window.open('', '_blank');
     if (win) {
       win.document.write(
@@ -157,16 +163,16 @@ export function ColpAssistant({
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AssistantAttachment[]>([]);
   const [isSending, setIsSending] = useState(false);
-  const [statusLabel, setStatusLabel] = useState('Reading screenshot & generating SQL...');
+  const [statusLabel, setStatusLabel] = useState('Thinking...');
   const [autoFillGrid, setAutoFillGrid] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [showKeyPanel, setShowKeyPanel] = useState(false);
   const [customApiKey, setCustomApiKey] = useState('');
-  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [previewAttachment, setPreviewAttachment] = useState<AssistantAttachment | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<NullableString>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<NullableAttachment>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<NullableInput>(null);
+  const scrollEndRef = useRef<NullableDiv>(null);
 
   useEffect(() => {
     try {
@@ -238,7 +244,7 @@ export function ColpAssistant({
     }
   };
 
-  const handleApplyMessageRows = (msgId: string, rows: ColpRow[], mode: 'append' | 'replace') => {
+  const handleApplyMessageRows = (msgId: string, rows: ColpRow[], mode: ApplyMode) => {
     onApplyRows(rows, mode);
     setMessages((prev) =>
       prev.map((m) => (m.id === msgId ? { ...m, appliedMode: mode } : m))
@@ -270,25 +276,47 @@ export function ColpAssistant({
   };
 
   const executeAssistantRequest = async (historyToSend: AssistantChatMessage[]) => {
+    const latestTurn = historyToSend[historyToSend.length - 1];
+    const hasImages = Boolean(latestTurn?.images && latestTurn.images.length > 0);
+
     setIsSending(true);
-    setStatusLabel('Reading screenshot & generating SQL...');
+    setStatusLabel(hasImages ? 'Analyzing screenshot & generating SQL...' : 'Thinking...');
 
     try {
-      const lastIndex = historyToSend.length - 1;
       const payloadMessages = historyToSend
         .filter((m) => !m.error)
-        .slice(-5)
-        .map((m, idx, arr) => ({
-          role: m.role,
-          text: m.text,
-          images:
-            idx === arr.length - 1 || m.id === historyToSend[lastIndex]?.id
-              ? m.images?.map((img) => ({
-                  mimeType: img.mimeType,
-                  base64: img.base64,
-                }))
-              : undefined,
-        }));
+        .slice(-6)
+        .map((m, idx, arr) => {
+          let fullText = m.text;
+
+          if (m.role === 'assistant') {
+            const stateBlocks: string[] = [];
+            if (m.rows && m.rows.length > 0) {
+              const cleanRows = m.rows.map(({ id: _id, ...rest }) => rest);
+              stateBlocks.push(
+                `[Previously Generated Grid Rows JSON]:\n${JSON.stringify(cleanRows)}`
+              );
+            }
+            if (m.sql && m.sql.trim()) {
+              stateBlocks.push(`[Previously Generated SQL]:\n${m.sql.trim()}`);
+            }
+            if (stateBlocks.length > 0) {
+              fullText = `${fullText}\n\n${stateBlocks.join('\n\n')}`;
+            }
+          }
+
+          return {
+            role: m.role,
+            text: fullText,
+            images:
+              idx === arr.length - 1
+                ? m.images?.map((img) => ({
+                    mimeType: img.mimeType,
+                    base64: img.base64,
+                  }))
+                : undefined,
+          };
+        });
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (customApiKey.trim()) {
@@ -303,7 +331,7 @@ export function ColpAssistant({
       let res: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt === 1) {
-          setStatusLabel('Server took too long — retrying automatically...');
+          setStatusLabel('Taking a bit longer — retrying automatically...');
         }
         res = await fetch('/api/colp-assistant', {
           method: 'POST',
@@ -328,7 +356,7 @@ export function ColpAssistant({
         throw new Error(
           data?.error ||
             (res.status === 504
-              ? 'Server timed out (HTTP 504). Click Retry below — it usually succeeds immediately on the second try.'
+              ? 'Server timed out (HTTP 504). Click Retry Now below.'
               : `Request failed (HTTP ${res.status})`)
         );
       }
@@ -342,8 +370,8 @@ export function ColpAssistant({
         : [];
 
       const customSql = typeof data?.sql === 'string' ? data.sql.trim() : '';
-      const mode: 'append' | 'replace' = data?.suggestedMode === 'replace' ? 'replace' : 'append';
-      let appliedMode: 'append' | 'replace' | null = null;
+      const mode: ApplyMode = data?.suggestedMode === 'replace' ? 'replace' : 'append';
+      let appliedMode: NullableApplyMode = null;
 
       if (autoFillGrid && extractedRows.length > 0) {
         onApplyRows(extractedRows, mode);
@@ -617,9 +645,9 @@ export function ColpAssistant({
                 <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-[10px]">
                   Ctrl+V
                 </kbd>
-                ) or ask me to write <strong>INSERT</strong>, <strong>UPDATE</strong>, or{' '}
-                <strong>DELETE</strong> queries for any T1 table. Color &amp; DriveType rows also
-                auto-fill into your Data Grid.
+                ) or ask me to write, modify, or verify <strong>SELECT</strong>,{' '}
+                <strong>INSERT</strong>, <strong>UPDATE</strong>, or <strong>DELETE</strong>{' '}
+                queries for any T1 table.
               </p>
 
               <div className="mt-4 grid w-full grid-cols-1 gap-1.5">
@@ -901,7 +929,7 @@ export function ColpAssistant({
                   handleSend();
                 }
               }}
-              placeholder="Paste screenshot (Ctrl+V) or ask for INSERT / UPDATE / DELETE SQL..."
+              placeholder="Paste screenshot (Ctrl+V) or ask to create / modify SQL..."
               className="max-h-28 min-h-[40px] flex-1 resize-none rounded-xl border-2 border-slate-300 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-900 outline-none transition focus:border-indigo-600 focus:bg-white"
             />
 
