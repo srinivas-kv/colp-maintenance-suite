@@ -40,8 +40,8 @@ When the user's request/screenshot is for "fca_ore_color_lookup" or "fca_ore_dri
   * limit: Optional integer string for UPDATE/DELETE row limit, else "".
   * updateSet: For "INSERT" and "DELETE", ALWAYS {}. For "UPDATE", put WHERE fields in the row columns and ONLY the updated columns in "updateSet" (e.g. {"base_price": "46500"}).
 
-MODE 2 — DIRECT SQL ONLY (All other T1 tables, SELECT queries, OR when user says "don't fill in table/grid"):
-If the screenshot/prompt refers to ANY other T1 table, requests SELECT queries, OR explicitly says NOT to fill the table/Data Grid:
+MODE 2 — DIRECT SQL ONLY (All other T1 tables, SELECT queries, OR when user says "don't fill/paste in table/grid"):
+If the screenshot/prompt refers to ANY other T1 table, requests SELECT queries, OR explicitly says NOT to fill or paste into the table/Data Grid:
 - Set "rows": [].
 - Write complete, clean, production-ready MySQL / SQL statements (SELECT, DELETE, UPDATE, INSERT) directly inside the "sql" field.
 - Use the exact table name and column names visible in the screenshot or specified by the user. If the table name is not visible, use a clear placeholder like <table_name> and mention it in "notes".
@@ -244,28 +244,28 @@ export async function POST(req: NextRequest) {
         let lastStatus = 502;
 
         for (const model of candidateModels) {
-            const geminiRes = await fetch(
-                `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(
-          model
-        )}:generateContent`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'x-goog-api-key': apiKey,
+            const geminiUrl =
+                '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' +
+                encodeURIComponent(model) +
+                ':generateContent';
+
+            const geminiRes = await fetch(geminiUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': apiKey,
+                },
+                body: JSON.stringify({
+                    systemInstruction: {
+                        parts: [{ text: SYSTEM_INSTRUCTION }],
                     },
-                    body: JSON.stringify({
-                        systemInstruction: {
-                            parts: [{ text: SYSTEM_INSTRUCTION }],
-                        },
-                        contents,
-                        generationConfig: {
-                            responseMimeType: 'application/json',
-                            maxOutputTokens: 8192,
-                        },
-                    }),
-                }
-            );
+                    contents,
+                    generationConfig: {
+                        responseMimeType: 'application/json',
+                        maxOutputTokens: 8192,
+                    },
+                }),
+            });
 
             if (!geminiRes.ok) {
                 const errPayload = await geminiRes.json().catch(() => null);
