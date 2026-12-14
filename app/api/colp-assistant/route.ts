@@ -25,7 +25,7 @@ MODE 1 — BUILT-IN DATA GRID TABLES (Auto-fills the app's Data Grid):
 2. "fca_ore_drivetype_lookup"
    Columns: make, model, year, trim_desc, drive_type, cab_style, cab_style_name, seating_capacity, seating_name, doors, base_price
 
-When the user's request/screenshot is for "fca_ore_color_lookup" or "fca_ore_drivetype_lookup" AND the user did NOT ask to skip filling the table/grid:
+When the user's request/screenshot is for "fca_ore_color_lookup" or "fca_ore_drivetype_lookup" AND the user did NOT ask to skip filling/pasting into the table/grid:
 - Populate the "rows" array with all extracted rows so the Data Grid auto-fills automatically.
 - If the user also asked for a SELECT query (or queries for other tables), put those extra SQL statements in "sql".
 - Field rules for "rows":
@@ -163,6 +163,7 @@ export async function GET() {
     return NextResponse.json({
         ok: true,
         route: '/api/colp-assistant',
+        version: 'v2-clean-url',
         keyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
 }
@@ -243,11 +244,10 @@ export async function POST(req: NextRequest) {
         let lastErrorMessage = 'AI model request failed.';
         let lastStatus = 502;
 
+        const baseUrl = '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)';
+
         for (const model of candidateModels) {
-            const geminiUrl =
-                '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' +
-                encodeURIComponent(model) +
-                ':generateContent';
+            const geminiUrl = baseUrl + encodeURIComponent(model) + ':generateContent';
 
             const geminiRes = await fetch(geminiUrl, {
                 method: 'POST',
