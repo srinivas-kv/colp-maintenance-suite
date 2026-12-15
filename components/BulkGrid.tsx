@@ -1168,9 +1168,26 @@ export function BulkGrid({
     flashStatus(`Deleted ${count} checked row${count === 1 ? '' : 's'} (Ctrl+Z to undo)`);
   }, [selectedIds, workspaceView, pushUndoSnapshot, setRows, flashStatus]);
 
-  // Google Sheets Smart Paste: supports 1-to-many fill, pattern tiling, dropdowns, & row auto-expansion
+  // Focus a specific cell element after keyboard navigation or auto-advance paste
+  const focusCellElement = useCallback((displayR: number, globalC: number) => {
+    requestAnimationFrame(() => {
+      const target = gridCardRef.current?.querySelector<HTMLElement>(
+        `[data-cell-focus="${displayR}-${globalC}"]`
+      );
+      if (target) {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        target.focus({ preventScroll: true });
+      }
+    });
+  }, []);
+
+  // Google Sheets Smart Paste: supports 1-to-many fill, pattern tiling, dropdowns, row auto-expansion, & T1 URL auto-advance
   const applyPasteData = useCallback(
-    (raw: string, range: { minR: number; maxR: number; minC: number; maxC: number }) => {
+    (
+      raw: string,
+      range: { minR: number; maxR: number; minC: number; maxC: number },
+      autoAdvanceDown = false
+    ) => {
       const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       const lines = normalized.split('\n');
       if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
@@ -1229,10 +1246,22 @@ export function BulkGrid({
         return next;
       });
 
-      const endC = Math.min(orderedVisibleCols.length - 1, range.minC + targetCols - 1);
-      setSelAnchor({ r: range.minR, c: range.minC });
-      setSelFocus({ r: range.minR + targetRows - 1, c: endC });
-      flashStatus(`Pasted ${targetRows} × ${targetCols} cell${targetRows * targetCols === 1 ? '' : 's'}`);
+      if (autoAdvanceDown) {
+        const nextR = Math.min(Math.max(0, filteredRowEntries.length - 1), range.minR + 1);
+        setSelAnchor({ r: nextR, c: range.minC });
+        setSelFocus({ r: nextR, c: range.minC });
+        focusCellElement(nextR, range.minC);
+        flashStatus(
+          nextR > range.minR
+            ? `Pasted URL · Moved to Row ${nextR + 1}`
+            : 'Pasted URL (last row)'
+        );
+      } else {
+        const endC = Math.min(orderedVisibleCols.length - 1, range.minC + targetCols - 1);
+        setSelAnchor({ r: range.minR, c: range.minC });
+        setSelFocus({ r: range.minR + targetRows - 1, c: endC });
+        flashStatus(`Pasted ${targetRows} × ${targetCols} cell${targetRows * targetCols === 1 ? '' : 's'}`);
+      }
     },
     [
       filteredRowEntries,
@@ -1242,6 +1271,7 @@ export function BulkGrid({
       pushUndoSnapshot,
       setRows,
       assignCellValue,
+      focusCellElement,
       flashStatus,
     ]
   );
@@ -1361,7 +1391,7 @@ export function BulkGrid({
     flashStatus,
   ]);
 
-  // Global PASTE event (works for dropdowns, multi-selection, single cell, Excel, & Google Sheets!)
+  // Global PASTE event (works for dropdowns, multi-selection, single cell, Excel, Google Sheets, & T1 URL auto-advance)
   useEffect(() => {
     const handleGlobalPaste = (e: ClipboardEvent) => {
       if (!selRange) return;
@@ -1379,8 +1409,11 @@ export function BulkGrid({
       const raw = e.clipboardData?.getData('text/plain') ?? '';
       if (raw === '' && !e.clipboardData?.types?.includes('text/plain')) return;
 
-      const isMultiLineOrTab = raw.includes('\t') || raw.includes('\n');
+      const trimmedEnd = raw.replace(/\r?\n$/, '');
+      const isMultiLineOrTab = trimmedEnd.includes('\t') || trimmedEnd.includes('\n');
       const targetCol = orderedVisibleCols[selRange.minC];
+      const isSingleT1UrlPaste =
+        targetCol?.key === 't1ImageUrl' && selectedCellCount === 1 && !isMultiLineOrTab;
       const isSpecialSingleCell =
         targetCol &&
         (SELECT_COLS.has(targetCol.key) ||
@@ -1388,6 +1421,7 @@ export function BulkGrid({
           targetCol.key === 'color_code');
 
       if (
+        isSingleT1UrlPaste ||
         selectedCellCount > 1 ||
         isMultiLineOrTab ||
         isSpecialSingleCell ||
@@ -1395,25 +1429,13 @@ export function BulkGrid({
       ) {
         e.preventDefault();
         setOpenDropdown(null);
-        applyPasteData(raw, selRange);
+        applyPasteData(raw, selRange, isSingleT1UrlPaste);
       }
     };
 
     window.addEventListener('paste', handleGlobalPaste);
     return () => window.removeEventListener('paste', handleGlobalPaste);
   }, [selRange, selectedCellCount, orderedVisibleCols, applyPasteData]);
-
-  // Focus a specific cell element after keyboard navigation
-  const focusCellElement = useCallback((displayR: number, globalC: number) => {
-    requestAnimationFrame(() => {
-      const target = gridCardRef.current?.querySelector<HTMLElement>(
-        `[data-cell-focus="${displayR}-${globalC}"]`
-      );
-      if (target) {
-        target.focus({ preventScroll: false });
-      }
-    });
-  }, []);
 
   // Global Keyboard Shortcuts: Delete checked rows, Clear cells, Undo/Redo, Fill-Down, Arrow/Tab/Enter navigation
   useEffect(() => {
