@@ -29,7 +29,7 @@ type NullableString = string | null;
 
 interface StructurePreviewProps {
   rows: ColpRow[];
-  enableImageExtraction: boolean;
+  enableImageExtraction?: boolean;
   onJumpToTab: (tab: 'entry' | 'images' | 'sql') => void;
 }
 
@@ -84,6 +84,7 @@ interface ExpectedImageItem {
   contextLabel: string;
   rewrittenUrl: string;
   rawUrl: string;
+  sourceType: 'SQL_GRID' | 'IMAGE_ONLY';
 }
 
 interface ImageFolderGroup {
@@ -121,11 +122,7 @@ function isDedicatedImageRow(row: ColpRow): boolean {
   return !row.action && !row.table && (hasCdn || hasUrl);
 }
 
-export function StructurePreview({
-  rows,
-  enableImageExtraction,
-  onJumpToTab,
-}: StructurePreviewProps) {
+export function StructurePreview({ rows, onJumpToTab }: StructurePreviewProps) {
   const [verifiedKeys, setVerifiedKeys] = useState<Set<string>>(new Set());
   const [storageReady, setStorageReady] = useState(false);
   const [verifyFilter, setVerifyFilter] = useState<VerifyFilterMode>('ALL');
@@ -341,16 +338,17 @@ export function StructurePreview({
     }));
   }, [rows]);
 
-  // 2. Build Expected Image Paths & Post-Download Verification List
-  const { expectedImages, folderGroups } = useMemo(() => {
+  // 2. Build Expected Image Paths & Post-Download Verification List from BOTH Normal SQL Grid & Image-Only rows
+  const { expectedImages, folderGroups, sqlGridImageCount, imageOnlyGridCount } = useMemo(() => {
     const items: ExpectedImageItem[] = [];
     const seenPaths = new Set<string>();
+    let sqlCount = 0;
+    let imgOnlyCount = 0;
 
     for (const r of rows) {
       const cdn = r.customCdnPath?.trim() ?? '';
       const rawUrl = r.t1ImageUrl.trim();
-      if (!cdn || !rawUrl) continue;
-      if (!r.imageOnly && !enableImageExtraction) continue;
+      if (!cdn) continue;
 
       const folder = getFolderFromCdn(cdn);
       const fileName = getFileNameFromCdn(cdn, r.color_code);
@@ -360,6 +358,13 @@ export function StructurePreview({
 
       if (seenPaths.has(fullExpectedPath)) continue;
       seenPaths.add(fullExpectedPath);
+
+      const dedicatedImg = isDedicatedImageRow(r);
+      if (dedicatedImg) {
+        imgOnlyCount++;
+      } else {
+        sqlCount++;
+      }
 
       const contextParts = [r.year.trim(), r.make.trim(), r.model.trim(), r.trim_desc.trim()].filter(
         Boolean
@@ -373,8 +378,9 @@ export function StructurePreview({
         fullExpectedPath,
         colorCode: r.color_code.trim().toUpperCase(),
         contextLabel: contextParts.join(' · '),
-        rewrittenUrl: rewriteT1Url(rawUrl),
+        rewrittenUrl: rawUrl ? rewriteT1Url(rawUrl) : '',
         rawUrl,
+        sourceType: dedicatedImg ? 'IMAGE_ONLY' : 'SQL_GRID',
       });
     }
 
@@ -396,8 +402,10 @@ export function StructurePreview({
     return {
       expectedImages: items,
       folderGroups: Array.from(fMap.values()),
+      sqlGridImageCount: sqlCount,
+      imageOnlyGridCount: imgOnlyCount,
     };
-  }, [rows, enableImageExtraction]);
+  }, [rows]);
 
   // Completion calculations
   const allTrims = useMemo(() => modelGroups.flatMap((m) => m.trims), [modelGroups]);
@@ -513,8 +521,8 @@ export function StructurePreview({
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                Auto-generated from your Data Grid entries. Tick off Trims &amp; Expected Image
-                files as you verify them during unit testing.
+                Auto-generated from both your SQL Data Grid and Image-Only entries. Tick off Trims
+                &amp; Expected Image files as you verify them.
               </p>
             </div>
           </div>
@@ -593,7 +601,7 @@ export function StructurePreview({
                   {folderGroups.length}
                 </span>
                 <span className="font-mono text-[11px] font-semibold text-slate-500">
-                  color_trim/...
+                  {sqlGridImageCount} SQL · {imageOnlyGridCount} Img-Only
                 </span>
               </div>
             </div>
@@ -907,7 +915,8 @@ export function StructurePreview({
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-600">
-                Click any image card below once you have verified the downloaded file inside{' '}
+                Includes all image paths from <strong>SQL Data Grid ({sqlGridImageCount})</strong>{' '}
+                and <strong>Image Only ({imageOnlyGridCount})</strong> inside{' '}
                 <code className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-800">
                   color_trim/
                 </code>
@@ -1078,25 +1087,48 @@ export function StructurePreview({
                                     <Copy className="h-3.5 w-3.5" />
                                   )}
                                 </button>
-                                <a
-                                  href={item.rewrittenUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="Open T1 image in new tab"
-                                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-indigo-700"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5" />
-                                </a>
+                                {item.rewrittenUrl && (
+                                  <a
+                                    href={item.rewrittenUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Open T1 image in new tab"
+                                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-indigo-700"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                )}
                               </div>
                             </div>
 
-                            {/* Vehicle / Color Context Badge */}
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                            {/* Source & Vehicle Context */}
+                            <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-[9px] font-bold ${
+                                  item.sourceType === 'SQL_GRID'
+                                    ? 'bg-indigo-100 text-indigo-800'
+                                    : 'bg-cyan-100 text-cyan-800'
+                                }`}
+                              >
+                                {item.sourceType === 'SQL_GRID' ? 'SQL Row' : 'Image Only'}
+                              </span>
                               <span className="truncate text-slate-500">
                                 {item.contextLabel || 'Image Asset'}
                               </span>
+                            </div>
+
+                            {/* Verification Status Footer */}
+                            <div className="mt-2 flex items-center justify-between text-[10px]">
+                              {!item.rewrittenUrl ? (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800">
+                                  CDN Path Only
+                                </span>
+                              ) : (
+                                <span className="font-mono text-slate-400">T1 URL Ready</span>
+                              )}
+
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                className={`rounded-full px-2 py-0.5 font-bold ${
                                   isDone
                                     ? 'bg-emerald-200/80 text-emerald-950'
                                     : 'bg-slate-100 text-slate-600'

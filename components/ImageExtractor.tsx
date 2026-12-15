@@ -60,11 +60,9 @@ export function ImageExtractor({
   const [notice, setNotice] = useState<NullableString>(null);
   const stopRequestedRef = useRef(false);
 
-  const imageRows = rows.filter((r) => {
-    const hasBoth = (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '';
-    if (!hasBoth) return false;
-    return Boolean(r.imageOnly) || enableImageExtraction;
-  });
+  const imageRows = rows.filter(
+    (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
+  );
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 

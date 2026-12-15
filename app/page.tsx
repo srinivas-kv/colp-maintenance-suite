@@ -68,12 +68,10 @@ function hasAnyRowData(rows: ColpRow[]): boolean {
   });
 }
 
-function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
-  return rows.filter((r) => {
-    const hasBoth = (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '';
-    if (!hasBoth) return false;
-    return Boolean(r.imageOnly) || enabled;
-  }).length;
+function countValidImageRows(rows: ColpRow[]): number {
+  return rows.filter(
+    (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
+  ).length;
 }
 
 function getBatchFingerprint(rows: ColpRow[], sql: string): string {
@@ -260,7 +258,7 @@ export default function ColpWorkspace() {
       savedAt: formattedDateTime,
       reason,
       rowCount: rows.length,
-      imageCount: countValidImageRows(rows, true),
+      imageCount: countValidImageRows(rows),
       sql: currentSql,
       rows: rows.map((r) => ({ ...r, updateSet: { ...r.updateSet } })),
     };
@@ -358,7 +356,7 @@ export default function ColpWorkspace() {
     localStorage.removeItem(HISTORY_STORAGE_KEY);
   };
 
-  const imageCount = countValidImageRows(rows, enableImageExtraction);
+  const imageCount = countValidImageRows(rows);
   const colorCodeCount = colorCodeRows.filter(
     (r) => formatColorFileName(r.colorName) !== '' && r.imageUrl.trim() !== ''
   ).length;
@@ -603,7 +601,7 @@ export default function ColpWorkspace() {
         <BatchMetadataModal
           mode={metadataModalMode}
           rowCount={rows.length}
-          imageCount={countValidImageRows(rows, true)}
+          imageCount={countValidImageRows(rows)}
           onClose={() => setMetadataModalMode(null)}
           onConfirm={handleConfirmMetadataModal}
         />
