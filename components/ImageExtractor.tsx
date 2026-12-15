@@ -58,9 +58,11 @@ export function ImageExtractor({
   const [notice, setNotice] = useState<string | null>(null);
   const stopRequestedRef = useRef(false);
 
-  const imageRows = enableImageExtraction
-    ? rows.filter((r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '')
-    : [];
+  const imageRows = rows.filter((r) => {
+    const hasBoth = (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '';
+    if (!hasBoth) return false;
+    return Boolean(r.imageOnly) || enableImageExtraction;
+  });
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
@@ -291,7 +293,7 @@ export function ImageExtractor({
     downloadFile(csvLines.join('\n'), 'Enter COLP Image Details.csv', 'text/csv');
   };
 
-  if (!enableImageExtraction) {
+  if (!enableImageExtraction && imageRows.length === 0) {
     return (
       <section className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-12 text-center shadow-md shadow-slate-200/60">
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">

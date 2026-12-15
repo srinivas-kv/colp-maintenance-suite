@@ -31,6 +31,7 @@ export interface ColpRow {
     updateSet: Record<string, string>;
     t1ImageUrl: string;
     customCdnPath?: string;
+    imageOnly?: boolean;
 }
 
 export interface HistoryBatch {

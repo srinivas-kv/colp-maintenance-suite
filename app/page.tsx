@@ -49,6 +49,7 @@ function hasAnyRowData(rows: ColpRow[]): boolean {
     const hasUpdateSet = Object.values(r.updateSet || {}).some((v) => v.trim() !== '');
     return (
       hasUpdateSet ||
+      Boolean(r.imageOnly) ||
       r.action !== '' ||
       r.table !== '' ||
       r.make.trim() !== '' ||
@@ -66,10 +67,11 @@ function hasAnyRowData(rows: ColpRow[]): boolean {
 }
 
 function countValidImageRows(rows: ColpRow[], enabled: boolean): number {
-  if (!enabled) return 0;
-  return rows.filter(
-    (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
-  ).length;
+  return rows.filter((r) => {
+    const hasBoth = (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== '';
+    if (!hasBoth) return false;
+    return Boolean(r.imageOnly) || enabled;
+  }).length;
 }
 
 function getBatchFingerprint(rows: ColpRow[], sql: string): string {
