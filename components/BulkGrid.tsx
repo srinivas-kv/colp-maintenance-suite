@@ -7,14 +7,15 @@ import {
   ArrowRightToLine,
   BookmarkCheck,
   Camera,
+  Check,
   ChevronDown,
   Copy,
   Crosshair,
-  Filter,
   FilterX,
   ImageDown,
   Keyboard,
   Layers,
+  MoreHorizontal,
   Pin,
   PinOff,
   Plus,
@@ -63,13 +64,14 @@ interface ColorMetaEntry {
 type ColorDictionary = Record<string, ColorMetaEntry>;
 
 type ColumnFilterMode = 'ALL' | 'IMAGE_ONLY' | TableName;
-type RowTableFilterMode =
-  | 'ALL'
+type WorkspaceViewMode =
+  | 'SQL_ALL'
   | 'fca_ore_color_lookup'
   | 'fca_ore_drivetype_lookup'
   | 'IMAGE_ONLY'
   | 'UNASSIGNED';
 
+type ActiveToolbarMenu = 'add' | 'columns' | 'actions' | null;
 type NullableCellCoord = CellCoord | null;
 type NullableOpenDropdown = OpenDropdownState | null;
 type NullableTable = HTMLTableElement | null;
@@ -79,23 +81,26 @@ type NullableThead = HTMLTableSectionElement | null;
 interface JumpSection {
   id: string;
   label: string;
+  hint: string;
   keys: string[];
 }
 
 const COLOR_DICT_STORAGE_KEY = 'colp_color_code_dictionary_v1';
 const PINNED_COLS_STORAGE_KEY = 'colp_bulk_grid_pinned_cols_v1';
 const PINNED_ROWS_STORAGE_KEY = 'colp_bulk_grid_pinned_rows_v1';
-const DUPLICATE_MULTIPLIERS = Array.from({ length: 15 }, (_, i) => i + 1);
+const DUPLICATE_MULTIPLIERS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15];
 
 const JUMP_SECTIONS: JumpSection[] = [
   {
     id: 'core',
     label: 'Basic Info',
+    hint: 'Action, Table, Make, Model, Year, Trim',
     keys: ['action', 'table', 'make', 'model', 'year', 'trim_desc'],
   },
   {
     id: 'specs',
     label: 'Specs & Price',
+    hint: 'Drive Type, Cab, Seating, Doors, Base Price',
     keys: [
       'drive_type',
       'cab_style',
@@ -109,11 +114,13 @@ const JUMP_SECTIONS: JumpSection[] = [
   {
     id: 'colors',
     label: 'Colors',
+    hint: 'Color Code, Description, Type, Default, Limit',
     keys: ['color_code', 'color_description', 'color_type', 'is_default', 'limit'],
   },
   {
     id: 'media',
     label: 'Image URLs',
+    hint: 'CDN Path & T1 Image URL',
     keys: ['customCdnPath', 't1ImageUrl'],
   },
 ];
@@ -138,7 +145,8 @@ const SELECT_COLS = new Set(['action', 'table', 'make', 'color_type', 'is_defaul
 
 const formatBasePrice = (val: string) => val.replace(/\D/g, '');
 
-function checkIsImageOnlyRow(row: ColpRow): boolean {
+function isDedicatedImageRow(row: ColpRow): boolean {
+  if (row.imageOnly) return true;
   const hasCdn = (row.customCdnPath?.trim() ?? '') !== '';
   const hasUrl = row.t1ImageUrl.trim() !== '';
   return !row.action && !row.table && (hasCdn || hasUrl);
@@ -149,6 +157,7 @@ function mergeRowsIntoColorDict(baseDict: ColorDictionary, rowList: ColpRow[]): 
   const next: ColorDictionary = { ...baseDict };
 
   for (const r of rowList) {
+    if (isDedicatedImageRow(r)) continue;
     const code = r.color_code.trim().toUpperCase();
     if (!code) continue;
     const desc = r.color_description.trim();
@@ -175,15 +184,15 @@ export function BulkGrid({
   setEnableImageExtraction,
 }: BulkGridProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [tableFilter, setTableFilter] = useState<ColumnFilterMode>('ALL');
-  const [rowTableFilter, setRowTableFilter] = useState<RowTableFilterMode>('ALL');
+  const [columnPreset, setColumnPreset] = useState<ColumnFilterMode>('ALL');
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceViewMode>('SQL_ALL');
 
   // Sticky / Pinned columns & rows state (persisted in localStorage)
   const [pinnedCols, setPinnedCols] = useState<string[]>([]);
   const [pinnedRowIds, setPinnedRowIds] = useState<string[]>([]);
   const [pinsLoaded, setPinsLoaded] = useState(false);
 
-  // Viewport & header dimensions for responsive sticky sizing and row pinning
+  // Viewport & header dimensions for responsive sticky behavior and row pinning
   const [viewportWidth, setViewportWidth] = useState<number>(1360);
   const [headerHeight, setHeaderHeight] = useState<number>(44);
   const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
@@ -192,28 +201,27 @@ export function BulkGrid({
   const [colorDict, setColorDict] = useState<ColorDictionary>({});
   const [dictLoaded, setDictLoaded] = useState(false);
 
-  // Duplicate multiplier popover (x1 to x15)
-  const [showDuplicateMenu, setShowDuplicateMenu] = useState(false);
+  // Single consolidated toolbar dropdown state
+  const [openMenu, setOpenMenu] = useState<ActiveToolbarMenu>(null);
 
   // Excel-style multi-cell selection state (r = actual index in `rows`, c = index in `visibleCols`)
   const [selAnchor, setSelAnchor] = useState<NullableCellCoord>(null);
   const [selFocus, setSelFocus] = useState<NullableCellCoord>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
 
-  // Portaled dropdown menu state
+  // Portaled cell dropdown menu state
   const [openDropdown, setOpenDropdown] = useState<NullableOpenDropdown>(null);
 
-  // Horizontal scroll progress & active jump section
+  // Horizontal scroll progress
   const [scrollPercent, setScrollPercent] = useState(0);
-  const [activeSection, setActiveSection] = useState<string>('core');
 
   const tableRef = useRef<NullableTable>(null);
   const theadRef = useRef<NullableThead>(null);
   const scrollRef = useRef<NullableDiv>(null);
+  const toolbarRef = useRef<NullableDiv>(null);
   const dropdownMenuRef = useRef<NullableDiv>(null);
-  const duplicateMenuRef = useRef<NullableDiv>(null);
 
-  const isImageOnlyMode = tableFilter === 'IMAGE_ONLY';
+  const isImageOnlyView = workspaceView === 'IMAGE_ONLY' || columnPreset === 'IMAGE_ONLY';
 
   // Restore saved pinned columns & pinned rows on mount
   useEffect(() => {
@@ -240,7 +248,6 @@ export function BulkGrid({
     }
   }, []);
 
-  // Persist pinned columns whenever updated
   useEffect(() => {
     if (!pinsLoaded) return;
     try {
@@ -250,7 +257,6 @@ export function BulkGrid({
     }
   }, [pinnedCols, pinsLoaded]);
 
-  // Persist pinned rows whenever updated
   useEffect(() => {
     if (!pinsLoaded) return;
     try {
@@ -260,7 +266,6 @@ export function BulkGrid({
     }
   }, [pinnedRowIds, pinsLoaded]);
 
-  // Prune pinned row IDs if those rows were deleted from the grid
   useEffect(() => {
     if (!pinsLoaded || pinnedRowIds.length === 0) return;
     const validIds = new Set(rows.map((r) => r.id));
@@ -269,7 +274,7 @@ export function BulkGrid({
     }
   }, [rows, pinnedRowIds, pinsLoaded]);
 
-  // Track grid container width & sticky thead height via ResizeObserver
+  // Track grid container width & sticky thead height
   useEffect(() => {
     const container = scrollRef.current;
     const theadEl = theadRef.current;
@@ -298,7 +303,7 @@ export function BulkGrid({
     return () => window.removeEventListener('resize', updateMetrics);
   }, []);
 
-  // Load saved Color Code dictionary and learn from any existing rows
+  // Load saved Color Code dictionary
   useEffect(() => {
     try {
       const raw = localStorage.getItem(COLOR_DICT_STORAGE_KEY);
@@ -316,7 +321,6 @@ export function BulkGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Persist Color Code dictionary whenever updated
   useEffect(() => {
     if (!dictLoaded) return;
     try {
@@ -326,16 +330,16 @@ export function BulkGrid({
     }
   }, [colorDict, dictLoaded]);
 
-  // Close Duplicate multiplier menu on outside click or Escape
+  // Close toolbar dropdowns on outside click or Escape
   useEffect(() => {
-    if (!showDuplicateMenu) return;
+    if (!openMenu) return;
     const handleOutside = (e: MouseEvent) => {
-      if (duplicateMenuRef.current && !duplicateMenuRef.current.contains(e.target as Node)) {
-        setShowDuplicateMenu(false);
+      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowDuplicateMenu(false);
+      if (e.key === 'Escape') setOpenMenu(null);
     };
     window.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -343,7 +347,7 @@ export function BulkGrid({
       window.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [showDuplicateMenu]);
+  }, [openMenu]);
 
   const recordColorEntry = useCallback(
     (rawCode: string, rawDesc?: string, rawType?: string) => {
@@ -381,6 +385,7 @@ export function BulkGrid({
       let foundDesc = '';
       let foundType = '';
       for (const r of currentRowsList) {
+        if (isDedicatedImageRow(r)) continue;
         if (r.color_code.trim().toUpperCase() !== code) continue;
         if (!foundDesc && r.color_description.trim()) foundDesc = r.color_description.trim();
         if (!foundType && r.color_type.trim()) foundType = r.color_type.trim().toUpperCase();
@@ -395,27 +400,31 @@ export function BulkGrid({
     [colorDict]
   );
 
-  // Live row counts grouped by `table` column value
-  const rowTableCounts = useMemo(() => {
+  // Live counts: SQL rows are cleanly separated from Image-Only rows
+  const viewCounts = useMemo(() => {
+    let sqlTotal = 0;
     let colorCount = 0;
     let driveCount = 0;
     let imageOnlyCount = 0;
     let unassignedCount = 0;
 
     for (const r of rows) {
-      if (r.table === 'fca_ore_color_lookup') {
-        colorCount++;
-      } else if (r.table === 'fca_ore_drivetype_lookup') {
-        driveCount++;
-      } else if (checkIsImageOnlyRow(r)) {
+      if (isDedicatedImageRow(r)) {
         imageOnlyCount++;
       } else {
-        unassignedCount++;
+        sqlTotal++;
+        if (r.table === 'fca_ore_color_lookup') {
+          colorCount++;
+        } else if (r.table === 'fca_ore_drivetype_lookup') {
+          driveCount++;
+        } else {
+          unassignedCount++;
+        }
       }
     }
 
     return {
-      all: rows.length,
+      sqlTotal,
       color: colorCount,
       drive: driveCount,
       imageOnly: imageOnlyCount,
@@ -423,33 +432,37 @@ export function BulkGrid({
     };
   }, [rows]);
 
-  // Filter rows by the `table` column value while preserving original `rows` index
+  // Filter rows by active workspace view (`SQL_ALL` excludes `Image Only` rows so both stay organized)
   const filteredRowEntries = useMemo(() => {
     return rows
       .map((row, actualIdx) => ({ row, actualIdx }))
       .filter(({ row }) => {
-        if (rowTableFilter === 'ALL') return true;
-        if (rowTableFilter === 'fca_ore_color_lookup') {
+        const imgOnly = isDedicatedImageRow(row);
+
+        if (workspaceView === 'IMAGE_ONLY') {
+          return imgOnly;
+        }
+        if (imgOnly) {
+          return false;
+        }
+        if (workspaceView === 'fca_ore_color_lookup') {
           return row.table === 'fca_ore_color_lookup';
         }
-        if (rowTableFilter === 'fca_ore_drivetype_lookup') {
+        if (workspaceView === 'fca_ore_drivetype_lookup') {
           return row.table === 'fca_ore_drivetype_lookup';
         }
-        if (rowTableFilter === 'IMAGE_ONLY') {
-          return checkIsImageOnlyRow(row);
-        }
-        if (rowTableFilter === 'UNASSIGNED') {
-          return row.table === '' && !checkIsImageOnlyRow(row);
+        if (workspaceView === 'UNASSIGNED') {
+          return row.table === '';
         }
         return true;
       });
-  }, [rows, rowTableFilter]);
+  }, [rows, workspaceView]);
 
   const visibleRowIdxSet = useMemo(() => {
     return new Set(filteredRowEntries.map((e) => e.actualIdx));
   }, [filteredRowEntries]);
 
-  // Compute cumulative sticky top offsets for pinned rows (sitting directly under `thead`)
+  // Cumulative sticky top offsets for pinned rows
   const { pinnedRowTopOffsets, lastPinnedRowId, activePinnedRowCount } = useMemo(() => {
     const offsets: Record<string, number> = {};
     let currentTop = headerHeight;
@@ -472,79 +485,65 @@ export function BulkGrid({
     };
   }, [filteredRowEntries, pinnedRowIds, headerHeight, rowHeights]);
 
-  const handleApplyRowTableFilter = (mode: RowTableFilterMode) => {
-    setRowTableFilter(mode);
+  const handleSwitchWorkspaceView = (mode: WorkspaceViewMode) => {
+    setWorkspaceView(mode);
     setSelAnchor(null);
     setSelFocus(null);
     setOpenDropdown(null);
+    setOpenMenu(null);
 
     if (mode === 'fca_ore_color_lookup') {
-      setTableFilter('fca_ore_color_lookup');
+      setColumnPreset('fca_ore_color_lookup');
     } else if (mode === 'fca_ore_drivetype_lookup') {
-      setTableFilter('fca_ore_drivetype_lookup');
+      setColumnPreset('fca_ore_drivetype_lookup');
     } else if (mode === 'IMAGE_ONLY') {
-      setEnableImageExtraction(true);
-      setTableFilter('IMAGE_ONLY');
+      setColumnPreset('IMAGE_ONLY');
+      // Ensure at least 1 Image-Only row exists when switching into Image Only workspace
+      setRows((prev) => {
+        if (prev.some((r) => isDedicatedImageRow(r))) return prev;
+        return [...prev, { ...createEmptyRow(), imageOnly: true }];
+      });
     } else {
-      setTableFilter('ALL');
+      setColumnPreset('ALL');
     }
   };
 
-  const handleClearFilters = () => {
+  const handleResetFilters = () => {
     setOpenDropdown(null);
+    setOpenMenu(null);
     setSelAnchor(null);
     setSelFocus(null);
-    setRowTableFilter('ALL');
-    setTableFilter('ALL');
+    setWorkspaceView('SQL_ALL');
+    setColumnPreset('ALL');
   };
 
   const handleUnpinAll = () => {
     setOpenDropdown(null);
+    setOpenMenu(null);
     setPinnedCols([]);
     setPinnedRowIds([]);
   };
 
-  const handleToggleImageOnlyMode = () => {
-    setOpenDropdown(null);
-    if (isImageOnlyMode) {
-      setTableFilter('ALL');
-      if (rowTableFilter === 'IMAGE_ONLY') {
-        setRowTableFilter('ALL');
-      }
-    } else {
-      setEnableImageExtraction(true);
-      setTableFilter('IMAGE_ONLY');
-    }
-  };
-
-  const handleSelectColumnMode = (nextMode: ColumnFilterMode) => {
-    setOpenDropdown(null);
-    if (nextMode === 'IMAGE_ONLY') {
-      setEnableImageExtraction(true);
-    }
-    setTableFilter(nextMode);
-  };
-
   const visibleCols = useMemo(() => {
-    if (tableFilter === 'IMAGE_ONLY') {
+    if (isImageOnlyView) {
       return [
         {
           key: 'customCdnPath' as const,
           label: 'CDN Path',
-          width: 'min-w-[360px] w-[360px]',
-          pxWidth: 360,
+          width: 'min-w-[380px] w-[380px]',
+          pxWidth: 380,
         },
         {
           key: 'color_code' as const,
           label: 'Image Name',
-          width: 'min-w-[200px] w-[200px]',
-          pxWidth: 200,
+          width: 'min-w-[210px] w-[210px]',
+          pxWidth: 210,
         },
         {
           key: 't1ImageUrl' as const,
           label: 'T1 Image URL',
-          width: 'min-w-[360px] w-[360px]',
-          pxWidth: 360,
+          width: 'min-w-[380px] w-[380px]',
+          pxWidth: 380,
         },
       ];
     }
@@ -553,7 +552,7 @@ export function BulkGrid({
       if (!enableImageExtraction && (c.key === 'customCdnPath' || c.key === 't1ImageUrl')) {
         return false;
       }
-      if (tableFilter === 'fca_ore_color_lookup') {
+      if (columnPreset === 'fca_ore_color_lookup') {
         return ![
           'cab_style_name',
           'seating_capacity',
@@ -562,7 +561,7 @@ export function BulkGrid({
           'base_price',
         ].includes(c.key);
       }
-      if (tableFilter === 'fca_ore_drivetype_lookup') {
+      if (columnPreset === 'fca_ore_drivetype_lookup') {
         return ![
           'color_code',
           'color_description',
@@ -574,7 +573,7 @@ export function BulkGrid({
       }
       return true;
     });
-  }, [tableFilter, enableImageExtraction]);
+  }, [isImageOnlyView, columnPreset, enableImageExtraction]);
 
   const validImageRowsCount = useMemo(() => {
     return rows.filter(
@@ -589,23 +588,24 @@ export function BulkGrid({
     );
   }, [visibleCols]);
 
-  // Active pinned columns (preserved in state even when Image-Only view hides them)
   const effectivePinnedCols = useMemo(() => {
-    return isImageOnlyMode ? [] : pinnedCols;
-  }, [isImageOnlyMode, pinnedCols]);
+    return isImageOnlyView ? [] : pinnedCols;
+  }, [isImageOnlyView, pinnedCols]);
 
-  // Calculate column widths AND keep EVERY pinned column sticky while guaranteeing >= 340px on the right for scrolling to the last columns
+  // Keep EVERY pinned column at 100% full text width (zero truncation of Model/Trim),
+  // while capping the sticky zone at (viewportWidth - 360px) so the rightmost columns stay scrollable
   const {
     colWidths,
     stickyLeftOffsets,
     totalFrozenWidth,
     lastFrozenColKey,
-    activePinnedColCount,
+    frozenColCount,
+    overflowPinnedColCount,
   } = useMemo(() => {
-    const rawWidths: Record<string, number> = {};
+    const fullWidths: Record<string, number> = {};
     for (const col of visibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
-        rawWidths[col.key] = isImageOnlyMode ? 420 : col.pxWidth;
+        fullWidths[col.key] = isImageOnlyView ? 420 : col.pxWidth;
         continue;
       }
 
@@ -618,46 +618,40 @@ export function BulkGrid({
       }
 
       const contentWidth = Math.ceil(maxContentLen * 8.5 + 42);
-      rawWidths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
+      fullWidths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
     }
 
     const baseLeft = 100; // Checkbox (44px) + Row# & Pin (56px)
-    const activePinnedVisible = visibleCols.filter((c) => effectivePinnedCols.includes(c.key));
-    const totalNaturalPinnedW = activePinnedVisible.reduce(
-      (sum, c) => sum + (rawWidths[c.key] ?? c.pxWidth),
-      0
-    );
-
-    // Reserve at least 340px on the right so the last columns can always scroll into full view
-    const maxAllowedPinnedArea = Math.max(240, viewportWidth - baseLeft - 340);
-    const scaleRatio =
-      totalNaturalPinnedW > maxAllowedPinnedArea && totalNaturalPinnedW > 0
-        ? maxAllowedPinnedArea / totalNaturalPinnedW
-        : 1;
-
-    const finalWidths: Record<string, number> = { ...rawWidths };
+    const maxFrozenArea = Math.max(300, viewportWidth - 360);
     const offsets: Record<string, number> = {};
     let currentLeft = baseLeft;
     let lastKey = '';
+    let frozenCount = 0;
+    let overflowCount = 0;
 
     for (const col of visibleCols) {
       if (!effectivePinnedCols.includes(col.key)) continue;
-      const naturalW = rawWidths[col.key] ?? col.pxWidth;
-      const w = scaleRatio < 1 ? Math.max(82, Math.floor(naturalW * scaleRatio)) : naturalW;
-      finalWidths[col.key] = w;
-      offsets[col.key] = currentLeft;
-      currentLeft += w;
-      lastKey = col.key;
+      const w = fullWidths[col.key] ?? col.pxWidth;
+
+      if (frozenCount === 0 || currentLeft + w <= maxFrozenArea) {
+        offsets[col.key] = currentLeft;
+        currentLeft += w;
+        lastKey = col.key;
+        frozenCount++;
+      } else {
+        overflowCount++;
+      }
     }
 
     return {
-      colWidths: finalWidths,
+      colWidths: fullWidths,
       stickyLeftOffsets: offsets,
       totalFrozenWidth: currentLeft,
       lastFrozenColKey: lastKey,
-      activePinnedColCount: activePinnedVisible.length,
+      frozenColCount: frozenCount,
+      overflowPinnedColCount: overflowCount,
     };
-  }, [visibleCols, effectivePinnedCols, rows, isImageOnlyMode, viewportWidth]);
+  }, [visibleCols, effectivePinnedCols, rows, isImageOnlyView, viewportWidth]);
 
   const togglePinColumn = (colKey: string) => {
     setOpenDropdown(null);
@@ -674,6 +668,7 @@ export function BulkGrid({
   };
 
   const handlePinSelectedRows = () => {
+    setOpenMenu(null);
     if (selectedIds.size === 0) return;
     const selectedList = Array.from(selectedIds);
     const allAlreadyPinned = selectedList.every((id) => pinnedRowIds.includes(id));
@@ -685,16 +680,15 @@ export function BulkGrid({
     }
   };
 
-  // Smoothly scroll directly to a column section
   const jumpToSection = (section: JumpSection) => {
     setOpenDropdown(null);
+    setOpenMenu(null);
     const container = scrollRef.current;
     const table = tableRef.current;
     if (!container || !table) return;
 
     if (section.id === 'core') {
       container.scrollTo({ left: 0, behavior: 'smooth' });
-      setActiveSection('core');
       return;
     }
 
@@ -703,7 +697,6 @@ export function BulkGrid({
       if (th) {
         const targetLeft = Math.max(0, th.offsetLeft - totalFrozenWidth - 8);
         container.scrollTo({ left: targetLeft, behavior: 'smooth' });
-        setActiveSection(section.id);
         return;
       }
     }
@@ -711,6 +704,7 @@ export function BulkGrid({
 
   const scrollToLastColumn = () => {
     setOpenDropdown(null);
+    setOpenMenu(null);
     const container = scrollRef.current;
     if (!container) return;
     container.scrollTo({ left: container.scrollWidth, behavior: 'smooth' });
@@ -718,9 +712,7 @@ export function BulkGrid({
 
   const handleGridScroll = useCallback(() => {
     setOpenDropdown(null);
-
     const container = scrollRef.current;
-    const table = tableRef.current;
     if (!container) return;
 
     const maxScroll = container.scrollWidth - container.clientWidth;
@@ -729,20 +721,7 @@ export function BulkGrid({
     } else {
       setScrollPercent(Math.min(100, Math.max(0, (container.scrollLeft / maxScroll) * 100)));
     }
-
-    if (!table) return;
-    const probeX = container.scrollLeft + totalFrozenWidth + 40;
-    let current = availableSections[0]?.id || 'core';
-    for (const sec of availableSections) {
-      const firstKey = sec.keys.find((k) => table.querySelector(`th[data-col-key="${k}"]`));
-      if (!firstKey) continue;
-      const th = table.querySelector<HTMLElement>(`th[data-col-key="${firstKey}"]`);
-      if (th && th.offsetLeft <= probeX) {
-        current = sec.id;
-      }
-    }
-    setActiveSection(current);
-  }, [availableSections, totalFrozenWidth]);
+  }, []);
 
   useEffect(() => {
     handleGridScroll();
@@ -750,7 +729,6 @@ export function BulkGrid({
     return () => window.removeEventListener('resize', handleGridScroll);
   }, [handleGridScroll, colWidths, visibleCols.length]);
 
-  // Hold Shift + Mouse Wheel anywhere over the grid for horizontal panning
   const handleWheelPan = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.shiftKey || !scrollRef.current) return;
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -759,7 +737,6 @@ export function BulkGrid({
     }
   };
 
-  // Open a portaled dropdown anchored to the clicked cell
   const triggerDropdownAtCell = (
     el: HTMLElement | null,
     r: number,
@@ -792,7 +769,6 @@ export function BulkGrid({
     });
   };
 
-  // Normalize selected cell rectangle
   const selRange = useMemo(() => {
     if (!selAnchor || !selFocus) return null;
     return {
@@ -827,7 +803,6 @@ export function BulkGrid({
     return () => window.removeEventListener('mouseup', handleMouseUp);
   }, []);
 
-  // Close portaled dropdown when clicking outside both the table and the portaled menu
   useEffect(() => {
     if (!openDropdown) return;
     const handleOutsideClick = (e: MouseEvent) => {
@@ -887,7 +862,7 @@ export function BulkGrid({
         updated.base_price = formatBasePrice(clean);
       } else if (key === 'color_code') {
         updated.color_code = clean;
-        if (!isImageOnlyMode && clean.trim() !== '') {
+        if (!isImageOnlyView && clean.trim() !== '') {
           const matched = lookupColorEntry(clean, allRowsSnapshot);
           if (matched) {
             if (matched.color_description) {
@@ -898,11 +873,11 @@ export function BulkGrid({
             }
           }
         }
-      } else if (key !== 'updateSet' && key !== 'id') {
+      } else if (key !== 'updateSet' && key !== 'id' && key !== 'imageOnly') {
         (updated as unknown as Record<string, unknown>)[key] = clean;
       }
     },
-    [isImageOnlyMode, lookupColorEntry]
+    [isImageOnlyView, lookupColorEntry]
   );
 
   const applyPasteData = useCallback(
@@ -954,11 +929,13 @@ export function BulkGrid({
             next[visibleEntry.actualIdx] = updated;
           } else {
             const created = createEmptyRow();
-            if (
-              rowTableFilter === 'fca_ore_color_lookup' ||
-              rowTableFilter === 'fca_ore_drivetype_lookup'
+            if (isImageOnlyView) {
+              created.imageOnly = true;
+            } else if (
+              workspaceView === 'fca_ore_color_lookup' ||
+              workspaceView === 'fca_ore_drivetype_lookup'
             ) {
-              created.table = rowTableFilter;
+              created.table = workspaceView;
             }
             cells.forEach((cellVal, cOffset) => {
               const colDef = visibleCols[startColIdx + cOffset];
@@ -977,7 +954,8 @@ export function BulkGrid({
       selectedCellCount,
       visibleRowIdxSet,
       filteredRowEntries,
-      rowTableFilter,
+      isImageOnlyView,
+      workspaceView,
       visibleCols,
       setRows,
       assignCellValue,
@@ -1107,7 +1085,7 @@ export function BulkGrid({
 
       const effectivePatch: Partial<ColpRow> = { ...patch };
 
-      if (typeof patch.color_code === 'string' && !isImageOnlyMode) {
+      if (typeof patch.color_code === 'string' && !isImageOnlyView) {
         const cleanCode = patch.color_code.trim();
         if (cleanCode !== '') {
           const matched = lookupColorEntry(cleanCode, prev);
@@ -1145,7 +1123,7 @@ export function BulkGrid({
       const editedDescOrType =
         typeof patch.color_description === 'string' || typeof patch.color_type === 'string';
 
-      if (activeCode && editedDescOrType) {
+      if (activeCode && editedDescOrType && !isDedicatedImageRow(targetRow)) {
         recordColorEntry(activeCode, nextDesc, nextType);
       }
 
@@ -1154,6 +1132,7 @@ export function BulkGrid({
           return { ...r, ...effectivePatch };
         }
         if (
+          !isDedicatedImageRow(r) &&
           activeCode &&
           editedDescOrType &&
           r.color_code.trim().toUpperCase() === activeCode
@@ -1222,13 +1201,15 @@ export function BulkGrid({
   };
 
   const handleAddRows = (count: number) => {
+    setOpenMenu(null);
     const prefilledTable: TableName | '' =
-      rowTableFilter === 'fca_ore_color_lookup' || rowTableFilter === 'fca_ore_drivetype_lookup'
-        ? rowTableFilter
+      workspaceView === 'fca_ore_color_lookup' || workspaceView === 'fca_ore_drivetype_lookup'
+        ? workspaceView
         : '';
     const added = Array.from({ length: count }, () => ({
       ...createEmptyRow(),
       table: prefilledTable,
+      ...(isImageOnlyView ? { imageOnly: true } : {}),
     }));
     setRows((prev) => [...prev, ...added]);
   };
@@ -1238,7 +1219,7 @@ export function BulkGrid({
     const visibleFilteredRows = filteredRowEntries.map((e) => e.row);
     const targets =
       selectedIds.size > 0
-        ? rows.filter((r) => selectedIds.has(r.id))
+        ? visibleFilteredRows.filter((r) => selectedIds.has(r.id))
         : visibleFilteredRows;
 
     if (targets.length === 0) return;
@@ -1255,363 +1236,455 @@ export function BulkGrid({
     }
 
     setRows((prev) => [...prev, ...clones]);
-    setShowDuplicateMenu(false);
+    setOpenMenu(null);
+  };
+
+  const handleDeleteOrClearVisible = () => {
+    setOpenDropdown(null);
+    setOpenMenu(null);
+
+    if (selectedIds.size > 0) {
+      setRows((p) => {
+        const remaining = p.filter((r) => !selectedIds.has(r.id));
+        return remaining.length > 0 ? remaining : [createEmptyRow()];
+      });
+      setSelectedIds(new Set());
+      return;
+    }
+
+    if (workspaceView !== 'SQL_ALL') {
+      const visibleIds = new Set(filteredRowEntries.map((e) => e.row.id));
+      setRows((p) => {
+        const remaining = p.filter((r) => !visibleIds.has(r.id));
+        if (workspaceView === 'IMAGE_ONLY') {
+          return [...remaining, { ...createEmptyRow(), imageOnly: true }];
+        }
+        return remaining.length > 0 ? remaining : [createEmptyRow()];
+      });
+      return;
+    }
+
+    // Clear all SQL rows while preserving dedicated Image-Only rows
+    setRows((p) => {
+      const keptImages = p.filter((r) => isDedicatedImageRow(r));
+      return [createEmptyRow(), ...keptImages];
+    });
   };
 
   const activeColLabel = selAnchor ? visibleCols[selAnchor.c]?.label || '' : '';
   const learnedColorCount = Object.keys(colorDict).length;
   const duplicateTargetCount =
-    selectedIds.size > 0 ? selectedIds.size : filteredRowEntries.length;
+    selectedIds.size > 0
+      ? filteredRowEntries.filter(({ row }) => selectedIds.has(row.id)).length
+      : filteredRowEntries.length;
 
   const totalPinnedItems = pinnedCols.length + pinnedRowIds.length;
-  const hasActiveFilter = rowTableFilter !== 'ALL' || tableFilter !== 'ALL';
+  const hasActiveFilter = workspaceView !== 'SQL_ALL' || columnPreset !== 'ALL';
   const selectedAllPinned =
     selectedIds.size > 0 && Array.from(selectedIds).every((id) => pinnedRowIds.includes(id));
 
-  const tableFilterPills: {
-    id: RowTableFilterMode;
+  const viewTabs: {
+    id: WorkspaceViewMode;
     label: string;
     count: number;
-    accent: string;
+    badgeTone: string;
+    activeTone: string;
   }[] = [
     {
-      id: 'ALL',
-      label: 'All Rows',
-      count: rowTableCounts.all,
-      accent: 'bg-slate-900 text-white border-slate-900',
+      id: 'SQL_ALL',
+      label: 'All SQL',
+      count: viewCounts.sqlTotal,
+      badgeTone: 'bg-slate-200 text-slate-700',
+      activeTone: 'bg-slate-900 text-white border-slate-900',
     },
     {
       id: 'fca_ore_color_lookup',
-      label: 'fca_ore_color_lookup',
-      count: rowTableCounts.color,
-      accent: 'bg-indigo-600 text-white border-indigo-600',
+      label: 'Color Table',
+      count: viewCounts.color,
+      badgeTone: 'bg-indigo-100 text-indigo-800',
+      activeTone: 'bg-indigo-600 text-white border-indigo-600',
     },
     {
       id: 'fca_ore_drivetype_lookup',
-      label: 'fca_ore_drivetype_lookup',
-      count: rowTableCounts.drive,
-      accent: 'bg-violet-600 text-white border-violet-600',
+      label: 'DriveType Table',
+      count: viewCounts.drive,
+      badgeTone: 'bg-violet-100 text-violet-800',
+      activeTone: 'bg-violet-600 text-white border-violet-600',
     },
     {
       id: 'IMAGE_ONLY',
       label: 'Image Only',
-      count: rowTableCounts.imageOnly,
-      accent: 'bg-cyan-600 text-white border-cyan-600',
+      count: viewCounts.imageOnly,
+      badgeTone: 'bg-cyan-100 text-cyan-800',
+      activeTone: 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white border-cyan-600',
     },
-    {
-      id: 'UNASSIGNED',
-      label: 'No Table (Blank)',
-      count: rowTableCounts.unassigned,
-      accent: 'bg-amber-600 text-white border-amber-600',
-    },
+    ...(viewCounts.unassigned > 0 || workspaceView === 'UNASSIGNED'
+      ? [
+          {
+            id: 'UNASSIGNED' as WorkspaceViewMode,
+            label: 'Unassigned',
+            count: viewCounts.unassigned,
+            badgeTone: 'bg-amber-100 text-amber-800',
+            activeTone: 'bg-amber-600 text-white border-amber-600',
+          },
+        ]
+      : []),
   ];
 
   return (
     <section className="space-y-2.5">
-      {/* Grid Action Toolbar */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-md shadow-slate-300/40">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs shadow-xs">
-            <Layers className="h-3.5 w-3.5 text-indigo-600" />
-            <select
-              value={tableFilter}
-              onChange={(e) => handleSelectColumnMode(e.target.value as ColumnFilterMode)}
-              className="bg-transparent font-semibold text-slate-800 outline-none"
-              title="Choose which columns to display"
-            >
-              <option value="ALL">All Columns (Sheet Order)</option>
-              <option value="fca_ore_color_lookup">Color Table Columns</option>
-              <option value="fca_ore_drivetype_lookup">DriveType Table Columns</option>
-              <option value="IMAGE_ONLY">Image Columns Only</option>
-            </select>
-          </div>
-
-          <button
-            onClick={() => handleAddRows(1)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700"
-          >
-            <Plus className="h-3.5 w-3.5" /> {isImageOnlyMode ? 'Add Image Row' : 'Add Row'}
-          </button>
-
-          <button
-            onClick={() => handleAddRows(5)}
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:border-indigo-300 hover:bg-indigo-100"
-            title="Append 5 empty rows at once"
-          >
-            +5
-          </button>
-
-          {/* Split Duplicate Button with x1 to x15 Multiplier Menu */}
-          <div ref={duplicateMenuRef} className="relative inline-flex rounded-xl shadow-xs">
-            <button
-              type="button"
-              onClick={() => handleDuplicateSelected(1)}
-              title="Duplicate selected row(s) once (x1)"
-              className="inline-flex items-center gap-1.5 rounded-l-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              <span>Duplicate {selectedIds.size > 0 ? `(${selectedIds.size})` : 'Visible'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowDuplicateMenu((v) => !v)}
-              title="Choose duplicate count (x1 to x15)"
-              className={`inline-flex items-center gap-0.5 rounded-r-xl border border-l-0 px-2 py-1.5 text-xs font-bold transition ${
-                showDuplicateMenu
-                  ? 'border-indigo-500 bg-indigo-600 text-white'
-                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700'
-              }`}
-            >
-              <span className="font-mono text-[10px]">x1..15</span>
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
-
-            {showDuplicateMenu && (
-              <div className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-2xl border-2 border-indigo-300 bg-white p-2.5 shadow-2xl shadow-slate-950/25">
-                <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-1.5 px-1">
-                  <span className="text-[11px] font-bold text-slate-800">
-                    Duplicate {duplicateTargetCount} row{duplicateTargetCount === 1 ? '' : 's'}
-                  </span>
-                  <span className="font-mono text-[10px] font-bold text-indigo-600">x1 – x15</span>
-                </div>
-
-                <div className="grid grid-cols-5 gap-1">
-                  {DUPLICATE_MULTIPLIERS.map((mult) => (
-                    <button
-                      key={mult}
-                      type="button"
-                      onClick={() => handleDuplicateSelected(mult)}
-                      title={`Duplicate ${duplicateTargetCount} row(s) ${mult} time${
-                        mult === 1 ? '' : 's'
-                      } (+${duplicateTargetCount * mult} rows)`}
-                      className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-center font-mono text-xs font-bold text-slate-800 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white"
-                    >
-                      x{mult}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Pin / Unpin Checked Rows */}
-          {selectedIds.size > 0 && (
-            <button
-              type="button"
-              onClick={handlePinSelectedRows}
-              title={
-                selectedAllPinned
-                  ? 'Unpin selected rows'
-                  : 'Pin selected rows to top of grid while scrolling'
-              }
-              className="inline-flex items-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100"
-            >
-              <Pin className={`h-3.5 w-3.5 ${selectedAllPinned ? 'fill-current' : ''}`} />
-              <span>
-                {selectedAllPinned
-                  ? `Unpin Rows (${selectedIds.size})`
-                  : `Pin Rows (${selectedIds.size})`}
-              </span>
-            </button>
-          )}
-
-          <button
-            onClick={() => {
-              setOpenDropdown(null);
-              if (selectedIds.size > 0) {
-                setRows((p) => {
-                  const remaining = p.filter((r) => !selectedIds.has(r.id));
-                  return remaining.length > 0 ? remaining : [createEmptyRow()];
-                });
-                setSelectedIds(new Set());
-              } else if (rowTableFilter !== 'ALL') {
-                const visibleIds = new Set(filteredRowEntries.map((e) => e.row.id));
-                setRows((p) => {
-                  const remaining = p.filter((r) => !visibleIds.has(r.id));
-                  return remaining.length > 0 ? remaining : [createEmptyRow()];
-                });
-                setRowTableFilter('ALL');
-                setTableFilter('ALL');
-              } else {
-                setRows([createEmptyRow()]);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {selectedIds.size > 0
-              ? `Delete (${selectedIds.size})`
-              : rowTableFilter !== 'ALL'
-              ? `Clear Filtered (${filteredRowEntries.length})`
-              : 'Clear'}
-          </button>
-
-          {/* Image URL Columns Toggle (for Mixed Queries + Images) */}
-          {!isImageOnlyMode && (
-            <label
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
-                enableImageExtraction
-                  ? 'border-cyan-500 bg-cyan-50 text-cyan-900 shadow-xs'
-                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
-              }`}
-              title="Unlock CDN Path & T1 Image URL columns for Vehicle Images tab"
-            >
-              <input
-                type="checkbox"
-                checked={enableImageExtraction}
-                onChange={(e) => setEnableImageExtraction(e.target.checked)}
-                className="rounded border-slate-400 accent-cyan-600"
-              />
-              <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
-              <span>Include Image URLs</span>
-            </label>
-          )}
-
-          {/* Dedicated Image-Only Extraction Mode Button */}
-          <button
-            type="button"
-            onClick={handleToggleImageOnlyMode}
-            title={
-              isImageOnlyMode
-                ? 'Switch back to All Columns (SQL + Images)'
-                : 'Switch to Image-Only Grid (CDN Path, Image Name & T1 URL only, no SQL)'
-            }
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
-              isImageOnlyMode
-                ? 'bg-gradient-to-r from-cyan-600 to-blue-600 border-cyan-500 text-white shadow-sm shadow-cyan-500/25'
-                : 'border-cyan-300 bg-cyan-50/80 text-cyan-900 hover:bg-cyan-100'
-            }`}
-          >
-            <Camera className="h-3.5 w-3.5" />
-            <span>{isImageOnlyMode ? 'Exit Image Only' : 'Image Only'}</span>
-          </button>
-
-          {/* Dedicated Unpin All Button */}
-          <button
-            type="button"
-            disabled={totalPinnedItems === 0}
-            onClick={handleUnpinAll}
-            title="Unpin all pinned columns and pinned rows"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
-              totalPinnedItems > 0
-                ? 'border-amber-400 bg-amber-50 text-amber-900 shadow-xs hover:bg-amber-100'
-                : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
-            }`}
-          >
-            <PinOff className="h-3.5 w-3.5" />
-            <span>Unpin All{totalPinnedItems > 0 ? ` (${totalPinnedItems})` : ''}</span>
-          </button>
-
-          {/* Dedicated Clear Filter Button */}
-          <button
-            type="button"
-            disabled={!hasActiveFilter}
-            onClick={handleClearFilters}
-            title="Reset Table row filter and column view filter to show everything"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
-              hasActiveFilter
-                ? 'border-indigo-400 bg-indigo-50 text-indigo-900 shadow-xs hover:bg-indigo-100'
-                : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
-            }`}
-          >
-            <FilterX className="h-3.5 w-3.5" />
-            <span>Clear Filter</span>
-          </button>
-        </div>
-
-        {/* Section Jump Pills + Last Column Jump */}
-        {!isImageOnlyMode && (
-          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
-            <span className="hidden items-center gap-1 px-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 2xl:inline-flex">
-              <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
-              Jump
-            </span>
-            {availableSections.map((sec) => {
-              const isActive = activeSection === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => jumpToSection(sec)}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-bold transition-all ${
-                    isActive
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                  }`}
-                >
-                  {sec.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={scrollToLastColumn}
-              title="Scroll horizontally to the last column on the right"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-white hover:text-indigo-900"
-            >
-              <span>End</span>
-              <ArrowRightToLine className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Filter Rows by `Table` Column Value Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-1.5 shadow-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            <Filter className="h-3.5 w-3.5 text-indigo-600" />
-            Filter by Table:
-          </span>
-
-          {tableFilterPills.map((pill) => {
-            const isSelected = rowTableFilter === pill.id;
+      {/* Single Organized Grid Control Bar */}
+      <div
+        ref={toolbarRef}
+        className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-md shadow-slate-300/40"
+      >
+        {/* Left: Workspace View Tabs (SQL vs Color vs DriveType vs Image Only) */}
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
+          {viewTabs.map((tabItem) => {
+            const active = workspaceView === tabItem.id;
             return (
               <button
-                key={pill.id}
+                key={tabItem.id}
                 type="button"
-                onClick={() => handleApplyRowTableFilter(pill.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                  isSelected
-                    ? `${pill.accent} shadow-xs`
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                onClick={() => handleSwitchWorkspaceView(tabItem.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-all ${
+                  active
+                    ? `${tabItem.activeTone} shadow-xs`
+                    : 'border-transparent text-slate-700 hover:bg-white hover:text-slate-950'
                 }`}
               >
-                <span className={pill.id.startsWith('fca_') ? 'font-mono text-[11px]' : ''}>
-                  {pill.label}
-                </span>
+                {tabItem.id === 'IMAGE_ONLY' && <Camera className="h-3.5 w-3.5" />}
+                <span>{tabItem.label}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold ${
-                    isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+                    active ? 'bg-white/20 text-white' : tabItem.badgeTone
                   }`}
                 >
-                  {pill.count}
+                  {tabItem.count}
                 </span>
               </button>
             );
           })}
         </div>
 
-        <span className="font-mono text-[11px] font-semibold text-slate-500">
-          Showing {filteredRowEntries.length} of {rows.length} row(s)
-        </span>
-      </div>
+        {/* Right: Consolidated Dropdown Menus (Clean, Descriptive, Zero Clutter) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 1. Primary Split Button: + Add Row & Multi-Add / Duplicate Dropdown */}
+          <div className="relative inline-flex rounded-xl shadow-xs">
+            <button
+              type="button"
+              onClick={() => handleAddRows(1)}
+              className="inline-flex items-center gap-1.5 rounded-l-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-bold text-white transition hover:from-indigo-700 hover:to-blue-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isImageOnlyView ? 'Add Image Row' : 'Add Row'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'add' ? null : 'add'))}
+              title="Add multiple rows or duplicate rows (x1 to x15)"
+              className={`inline-flex items-center rounded-r-xl border-l border-indigo-400/50 px-2 py-1.5 text-white transition ${
+                openMenu === 'add'
+                  ? 'bg-indigo-800'
+                  : 'bg-blue-600 hover:bg-blue-700'
+              }`}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
 
-      {/* Image-Only Mode Banner */}
-      {isImageOnlyMode && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300 bg-cyan-50/90 px-4 py-2 text-xs text-cyan-950">
-          <span>
-            <strong>Image-Only Mode:</strong> Enter or paste <strong>CDN Path</strong>,{' '}
-            <strong>Image Name</strong>, and <strong>T1 Image URL</strong> rows below—no SQL
-            queries will be generated, and you can download them in the{' '}
-            <strong>Vehicle Images</strong> tab.
-          </span>
-          <span className="font-mono text-[11px] font-bold text-cyan-800">
-            {validImageRowsCount} image(s) queued
-          </span>
+            {openMenu === 'add' && (
+              <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-2xl border-2 border-slate-300 bg-white p-2.5 shadow-2xl shadow-slate-950/25">
+                <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Insert Empty Rows
+                </p>
+                <div className="grid grid-cols-3 gap-1.5 pb-2.5">
+                  {[1, 5, 10].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => handleAddRows(cnt)}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-center transition hover:border-indigo-400 hover:bg-indigo-50"
+                    >
+                      <div className="font-mono text-xs font-extrabold text-indigo-700">
+                        +{cnt} Row{cnt === 1 ? '' : 's'}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {isImageOnlyView ? 'Image path' : 'Blank'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="border-t border-slate-200 pt-2">
+                  <div className="flex items-center justify-between px-2 pb-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Duplicate {selectedIds.size > 0 ? 'Selected' : 'Visible'} ({duplicateTargetCount})
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold text-indigo-600">
+                      x1 – x15
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {DUPLICATE_MULTIPLIERS.map((mult) => (
+                      <button
+                        key={mult}
+                        type="button"
+                        onClick={() => handleDuplicateSelected(mult)}
+                        title={`Create ${mult} copy/copies (+${duplicateTargetCount * mult} rows)`}
+                        className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-center font-mono text-xs font-bold text-slate-800 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white"
+                      >
+                        x{mult}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Columns & Navigation Dropdown (replaces Column Dropdown + Image Toggle + Jump Bar) */}
+          {!isImageOnlyView && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'columns' ? null : 'columns'))}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  openMenu === 'columns' || enableImageExtraction || columnPreset !== 'ALL'
+                    ? 'border-indigo-300 bg-indigo-50/80 text-indigo-950'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Columns &amp; Jump</span>
+                {enableImageExtraction && (
+                  <span className="rounded bg-cyan-600 px-1.5 py-0.2 font-mono text-[9px] font-bold text-white">
+                    +IMG
+                  </span>
+                )}
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {openMenu === 'columns' && (
+                <div className="absolute right-0 top-full z-50 mt-1.5 w-80 rounded-2xl border-2 border-slate-300 bg-white p-2.5 shadow-2xl shadow-slate-950/25">
+                  <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Visible Column Layout
+                  </p>
+                  <div className="space-y-1 pb-2.5">
+                    {[
+                      {
+                        id: 'ALL' as ColumnFilterMode,
+                        title: 'All SQL Columns (Sheet Order)',
+                        desc: 'Show all 18 vehicle, color & pricing columns',
+                      },
+                      {
+                        id: 'fca_ore_color_lookup' as ColumnFilterMode,
+                        title: 'Color Lookup Columns Only',
+                        desc: 'Focus on Color Code, Description, Type & Default',
+                      },
+                      {
+                        id: 'fca_ore_drivetype_lookup' as ColumnFilterMode,
+                        title: 'DriveType Lookup Columns Only',
+                        desc: 'Focus on Cab Style, Seating, Doors & Base Price',
+                      },
+                    ].map((opt) => {
+                      const active = columnPreset === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setColumnPreset(opt.id);
+                            setOpenMenu(null);
+                          }}
+                          className={`flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
+                            active
+                              ? 'bg-indigo-50 text-indigo-950 ring-1 ring-indigo-300'
+                              : 'hover:bg-slate-50 text-slate-800'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-bold">{opt.title}</div>
+                            <div className="text-[11px] text-slate-500">{opt.desc}</div>
+                          </div>
+                          {active && <Check className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Image URL Columns Toggle */}
+                  <div className="border-t border-slate-200 py-2">
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-cyan-50/70">
+                      <input
+                        type="checkbox"
+                        checked={enableImageExtraction}
+                        onChange={(e) => setEnableImageExtraction(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-400 accent-cyan-600"
+                      />
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                          <ImageDown className="h-3.5 w-3.5 text-cyan-600" />
+                          <span>Attach Image URLs in SQL Grid</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Show CDN Path &amp; T1 Image URL columns alongside SQL rows
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  {/* Quick Horizontal Section Jump */}
+                  <div className="border-t border-slate-200 pt-2">
+                    <div className="flex items-center justify-between px-2 pb-1.5">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        <ArrowLeftRight className="h-3 w-3 text-indigo-500" />
+                        Scroll To Section
+                      </span>
+                      <button
+                        type="button"
+                        onClick={scrollToLastColumn}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:underline"
+                      >
+                        <span>Last Column</span>
+                        <ArrowRightToLine className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {availableSections.map((sec) => (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          onClick={() => jumpToSection(sec)}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left transition hover:border-indigo-400 hover:bg-indigo-50"
+                        >
+                          <div className="text-xs font-bold text-slate-800">{sec.label}</div>
+                          <div className="truncate text-[10px] text-slate-500">{sec.hint}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Quick Contextual Action when Rows are Selected or Pinned */}
+          {selectedIds.size > 0 && (
+            <button
+              type="button"
+              onClick={handleDeleteOrClearVisible}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete ({selectedIds.size})</span>
+            </button>
+          )}
+
+          {/* 3. Grid Actions Dropdown (Pinning, Reset Filters, Clear) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'actions' ? null : 'actions'))}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                openMenu === 'actions' || totalPinnedItems > 0 || hasActiveFilter
+                  ? 'border-slate-400 bg-slate-100 text-slate-900'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4 text-slate-600" />
+              <span>More</span>
+              {totalPinnedItems > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.2 font-mono text-[10px] font-bold text-white">
+                  {totalPinnedItems} pinned
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
+
+            {openMenu === 'actions' && (
+              <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-2xl border-2 border-slate-300 bg-white p-2 shadow-2xl shadow-slate-950/25">
+                <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Pinning &amp; View Controls
+                </p>
+
+                {selectedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handlePinSelectedRows}
+                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-indigo-50"
+                  >
+                    <Pin className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {selectedAllPinned
+                          ? `Unpin Selected Rows (${selectedIds.size})`
+                          : `Pin Selected Rows (${selectedIds.size})`}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Keep checked rows frozen at the top while scrolling
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={totalPinnedItems === 0}
+                  onClick={handleUnpinAll}
+                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <PinOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Unpin All ({pinnedCols.length} cols, {pinnedRowIds.length} rows)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Release all frozen columns and reference rows
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasActiveFilter}
+                  onClick={handleResetFilters}
+                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <FilterX className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">Clear Active Filters</div>
+                    <div className="text-[11px] text-slate-500">
+                      Return to All SQL rows and full column layout
+                    </div>
+                  </div>
+                </button>
+
+                <div className="my-1.5 border-t border-slate-200" />
+
+                <button
+                  type="button"
+                  onClick={handleDeleteOrClearVisible}
+                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-rose-50"
+                >
+                  <Trash2 className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <div>
+                    <div className="text-xs font-bold text-rose-700">
+                      {selectedIds.size > 0
+                        ? `Delete Selected Rows (${selectedIds.size})`
+                        : `Clear Current View (${filteredRowEntries.length} rows)`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isImageOnlyView
+                        ? 'Clears Image-Only rows without touching SQL rows'
+                        : 'Clears rows in the active view'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </div>
 
       {/* Main Grid Card */}
       <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
@@ -1623,12 +1696,12 @@ export function BulkGrid({
           />
         </div>
 
-        {/* Scrollable Grid Canvas (viewport-fitted so sticky thead & pinned rows stay visible) */}
+        {/* Scrollable Grid Canvas */}
         <div
           ref={scrollRef}
           onScroll={handleGridScroll}
           onWheel={handleWheelPan}
-          className="studio-dot-grid overflow-auto min-h-[260px] max-h-[calc(100vh-295px)]"
+          className="studio-dot-grid overflow-auto min-h-[280px] max-h-[calc(100vh-250px)]"
         >
           <table
             ref={tableRef}
@@ -1653,7 +1726,7 @@ export function BulkGrid({
                 <th
                   style={{ left: 44 }}
                   className={`sticky top-0 z-50 border-b-2 bg-slate-900 px-2 py-3 min-w-[56px] w-[56px] text-center text-slate-300 ${
-                    activePinnedColCount === 0
+                    frozenColCount === 0
                       ? 'border-r-2 border-r-slate-600'
                       : 'border-r border-slate-700'
                   }`}
@@ -1662,7 +1735,8 @@ export function BulkGrid({
                 </th>
                 {visibleCols.map((col) => {
                   const isPinned = effectivePinnedCols.includes(col.key);
-                  const isLastFrozen = isPinned && col.key === lastFrozenColKey;
+                  const isFrozen = stickyLeftOffsets[col.key] !== undefined;
+                  const isLastFrozen = isFrozen && col.key === lastFrozenColKey;
                   const w = colWidths[col.key] ?? col.pxWidth;
                   return (
                     <th
@@ -1671,24 +1745,23 @@ export function BulkGrid({
                       style={{
                         minWidth: w,
                         width: w,
-                        maxWidth: isPinned ? w : undefined,
-                        ...(isPinned ? { left: stickyLeftOffsets[col.key] } : {}),
+                        ...(isFrozen ? { left: stickyLeftOffsets[col.key] } : {}),
                       }}
                       className={`sticky top-0 border-b-2 px-3 py-3 text-left whitespace-nowrap ${
-                        isPinned
+                        isFrozen
                           ? `z-50 bg-indigo-950 text-cyan-200 ${
                               isLastFrozen
                                 ? 'border-r-2 border-r-cyan-400 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.45)]'
                                 : 'border-r border-indigo-800'
                             }`
+                          : isPinned
+                          ? 'z-40 border-r border-slate-700 bg-indigo-950/90 text-cyan-200'
                           : 'z-40 border-r border-slate-700 bg-slate-900'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5 overflow-hidden">
-                        <span className="truncate" title={col.label}>
-                          {col.label}
-                        </span>
-                        {!isImageOnlyMode && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{col.label}</span>
+                        {!isImageOnlyView && (
                           <button
                             type="button"
                             onClick={() => togglePinColumn(col.key)}
@@ -1715,15 +1788,15 @@ export function BulkGrid({
                     colSpan={visibleCols.length + 2}
                     className="border-b border-slate-300 px-6 py-12 text-center text-xs text-slate-500"
                   >
-                    No rows match the selected <strong>Table</strong> filter. Click{' '}
+                    No rows in this view yet. Click{' '}
                     <button
                       type="button"
-                      onClick={handleClearFilters}
+                      onClick={() => handleAddRows(1)}
                       className="font-bold text-indigo-600 underline hover:text-indigo-800"
                     >
-                      Clear Filter
+                      + {isImageOnlyView ? 'Add Image Row' : 'Add Row'}
                     </button>{' '}
-                    or click <strong>+ Add Row</strong> to create one.
+                    or paste directly from Excel / Google Sheets.
                   </td>
                 </tr>
               ) : (
@@ -1734,13 +1807,13 @@ export function BulkGrid({
                   const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
                   const isEven = displayIdx % 2 === 1;
 
-                  // Detect when Trim name changes from the previous row to draw a crisp dark divider line
+                  // Crisp 2px dark divider whenever Trim changes from the previous row
                   const prevRow =
                     displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
                   const currTrim = row.trim_desc.trim().toLowerCase();
                   const prevTrim = prevRow ? prevRow.trim_desc.trim().toLowerCase() : '';
                   const isTrimChange =
-                    !isImageOnlyMode &&
+                    !isImageOnlyView &&
                     displayIdx > 0 &&
                     currTrim !== '' &&
                     currTrim !== prevTrim;
@@ -1767,8 +1840,6 @@ export function BulkGrid({
                   const rowBottomBorder = isLastPinnedRow
                     ? 'border-b-2 border-b-indigo-400 shadow-[0_4px_10px_-2px_rgba(15,23,42,0.18)]'
                     : 'border-b border-slate-300';
-
-                  const isImageOnlyRow = checkIsImageOnlyRow(row);
 
                   return (
                     <React.Fragment key={row.id}>
@@ -1813,7 +1884,7 @@ export function BulkGrid({
                           className={`sticky ${
                             isRowPinned ? 'z-30' : 'z-20'
                           } ${trimDividerClass} ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
-                            activePinnedColCount === 0
+                            frozenColCount === 0
                               ? 'border-r-2 border-r-slate-300'
                               : 'border-r border-slate-300'
                           }`}
@@ -1824,7 +1895,7 @@ export function BulkGrid({
                                 isRowPinned ? 'text-indigo-800 font-extrabold' : 'text-slate-500'
                               }
                             >
-                              {actualIdx + 1}
+                              {displayIdx + 1}
                             </span>
                             <button
                               type="button"
@@ -1842,7 +1913,7 @@ export function BulkGrid({
                         </td>
                         {visibleCols.map((col, cIdx) => {
                           const val = String(row[col.key] ?? '');
-                          const isFrozenCol = effectivePinnedCols.includes(col.key);
+                          const isFrozenCol = stickyLeftOffsets[col.key] !== undefined;
                           const isLastFrozenCol = isFrozenCol && col.key === lastFrozenColKey;
                           const w = colWidths[col.key] ?? col.pxWidth;
                           const cellSelected = isCellSelected(actualIdx, cIdx);
@@ -1893,7 +1964,6 @@ export function BulkGrid({
                               style={{
                                 minWidth: w,
                                 width: w,
-                                maxWidth: isFrozenCol ? w : undefined,
                                 ...(isFrozenCol ? { left: stickyLeftOffsets[col.key] } : {}),
                                 ...(isRowPinned ? { top: pinnedRowTop } : {}),
                               }}
@@ -1954,15 +2024,7 @@ export function BulkGrid({
                                   }}
                                   className={`flex min-h-[36px] w-full cursor-cell items-center justify-between gap-1 px-2.5 py-2 outline-none ${dropdownTextStyle}`}
                                 >
-                                  {col.key === 'action' && isImageOnlyRow ? (
-                                    <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800">
-                                      Image Only
-                                    </span>
-                                  ) : (
-                                    <span className={`truncate ${actionChipBg}`} title={val}>
-                                      {val || '\u00A0'}
-                                    </span>
-                                  )}
+                                  <span className={actionChipBg}>{val || '\u00A0'}</span>
                                   <button
                                     type="button"
                                     tabIndex={-1}
@@ -1991,11 +2053,10 @@ export function BulkGrid({
                               ) : (
                                 <input
                                   value={val}
-                                  title={val}
                                   placeholder={
                                     col.key === 'customCdnPath'
                                       ? '/content/dam/.../folder or image.png'
-                                      : col.key === 'color_code' && isImageOnlyMode
+                                      : col.key === 'color_code' && isImageOnlyView
                                       ? 'e.g. PR6 or fronthero'
                                       : col.key === 't1ImageUrl'
                                       ? 'https://...'
@@ -2010,7 +2071,7 @@ export function BulkGrid({
                         })}
                       </tr>
 
-                      {row.action === 'UPDATE' && !isImageOnlyMode && (
+                      {row.action === 'UPDATE' && !isImageOnlyView && (
                         <tr data-update-set-row="true" className="bg-amber-50">
                           <td
                             colSpan={visibleCols.length + 2}
@@ -2018,7 +2079,7 @@ export function BulkGrid({
                           >
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-bold text-amber-950">
-                                Row #{actualIdx + 1} SET
+                                Row #{displayIdx + 1} SET
                               </span>
                               <select
                                 defaultValue=""
@@ -2077,7 +2138,7 @@ export function BulkGrid({
               onClick={() => handleAddRows(1)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-400 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700"
             >
-              <Plus className="h-3.5 w-3.5" /> {isImageOnlyMode ? 'New Image Row' : 'New Row'}
+              <Plus className="h-3.5 w-3.5" /> {isImageOnlyView ? 'New Image Row' : 'New Row'}
             </button>
             <span className="text-[11px] font-medium text-slate-500">
               or click any cell and press{' '}
@@ -2106,7 +2167,7 @@ export function BulkGrid({
               </span>
             )}
 
-            {learnedColorCount > 0 && (
+            {learnedColorCount > 0 && !isImageOnlyView && (
               <span
                 title="Color Description & Color Type auto-fill from previously entered Color Codes"
                 className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300"
@@ -2116,13 +2177,20 @@ export function BulkGrid({
               </span>
             )}
 
-            {activePinnedColCount > 0 && (
+            {validImageRowsCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200">
+                <ImageDown className="h-3 w-3" />
+                {validImageRowsCount} Image{validImageRowsCount === 1 ? '' : 's'} Synced
+              </span>
+            )}
+
+            {overflowPinnedColCount > 0 && (
               <span
-                title="All pinned columns stay frozen on the left while unpinned columns remain scrollable"
-                className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200"
+                title="Extra pinned columns scroll horizontally so Model & Trim stay full width"
+                className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-200"
               >
                 <Pin className="h-3 w-3" />
-                {activePinnedColCount} col{activePinnedColCount === 1 ? '' : 's'} pinned
+                {frozenColCount} frozen full-width · {overflowPinnedColCount} scrollable
               </span>
             )}
 
@@ -2158,7 +2226,7 @@ export function BulkGrid({
         </div>
       </div>
 
-      {/* Portaled Dropdown Menu (renders above sticky/pinned headers) */}
+      {/* Portaled Dropdown Menu */}
       {openDropdown &&
         typeof document !== 'undefined' &&
         createPortal(
