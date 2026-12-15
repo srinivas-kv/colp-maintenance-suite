@@ -23,6 +23,8 @@ import {
   rewriteT1Url,
 } from '@/lib/colp-engine';
 
+type NullableString = string | null;
+
 interface ImageExtractorProps {
   rows: ColpRow[];
   enableImageExtraction: boolean;
@@ -55,7 +57,7 @@ export function ImageExtractor({
   const [imgStatus, setImgStatus] = useState<Record<string, string>>({});
   const [isZipping, setIsZipping] = useState(false);
   const [speed, setSpeed] = useState<SpeedPreset>('fast');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<NullableString>(null);
   const stopRequestedRef = useRef(false);
 
   const imageRows = rows.filter((r) => {

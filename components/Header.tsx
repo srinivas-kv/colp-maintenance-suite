@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import {
   FileCode2,
+  GitFork,
   HelpCircle,
   History,
   ImageDown,
@@ -101,6 +102,14 @@ export function Header({
               />
               <span>Data Grid</span>
               <span className={badgeClass(tab === 'entry')}>{rowCount}</span>
+            </button>
+
+            <button
+              onClick={() => setTab('structure')}
+              className={navBtnClass(tab === 'structure')}
+            >
+              <GitFork className="h-3.5 w-3.5 transition-transform group-hover:scale-110" />
+              <span>Structure &amp; Verify</span>
             </button>
 
             <button onClick={() => setTab('sql')} className={navBtnClass(tab === 'sql')}>

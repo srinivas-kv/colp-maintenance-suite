@@ -9,7 +9,6 @@ import {
   Camera,
   Check,
   ChevronDown,
-  Copy,
   Crosshair,
   FilterX,
   ImageDown,
@@ -498,7 +497,6 @@ export function BulkGrid({
       setColumnPreset('fca_ore_drivetype_lookup');
     } else if (mode === 'IMAGE_ONLY') {
       setColumnPreset('IMAGE_ONLY');
-      // Ensure at least 1 Image-Only row exists when switching into Image Only workspace
       setRows((prev) => {
         if (prev.some((r) => isDedicatedImageRow(r))) return prev;
         return [...prev, { ...createEmptyRow(), imageOnly: true }];
@@ -592,8 +590,7 @@ export function BulkGrid({
     return isImageOnlyView ? [] : pinnedCols;
   }, [isImageOnlyView, pinnedCols]);
 
-  // Keep EVERY pinned column at 100% full text width (zero truncation of Model/Trim),
-  // while capping the sticky zone at (viewportWidth - 360px) so the rightmost columns stay scrollable
+  // Keep EVERY pinned column at 100% full text width while capping the sticky zone so rightmost columns stay scrollable
   const {
     colWidths,
     stickyLeftOffsets,
@@ -1264,7 +1261,6 @@ export function BulkGrid({
       return;
     }
 
-    // Clear all SQL rows while preserving dedicated Image-Only rows
     setRows((p) => {
       const keptImages = p.filter((r) => isDedicatedImageRow(r));
       return [createEmptyRow(), ...keptImages];
@@ -1338,7 +1334,7 @@ export function BulkGrid({
         ref={toolbarRef}
         className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-3 py-2 shadow-md shadow-slate-300/40"
       >
-        {/* Left: Workspace View Tabs (SQL vs Color vs DriveType vs Image Only) */}
+        {/* Left: Workspace View Tabs */}
         <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
           {viewTabs.map((tabItem) => {
             const active = workspaceView === tabItem.id;
@@ -1367,7 +1363,7 @@ export function BulkGrid({
           })}
         </div>
 
-        {/* Right: Consolidated Dropdown Menus (Clean, Descriptive, Zero Clutter) */}
+        {/* Right: Consolidated Dropdown Menus */}
         <div className="flex flex-wrap items-center gap-1.5">
           {/* 1. Primary Split Button: + Add Row & Multi-Add / Duplicate Dropdown */}
           <div className="relative inline-flex rounded-xl shadow-xs">
@@ -1442,7 +1438,7 @@ export function BulkGrid({
             )}
           </div>
 
-          {/* 2. Columns & Navigation Dropdown (replaces Column Dropdown + Image Toggle + Jump Bar) */}
+          {/* 2. Columns & Navigation Dropdown */}
           {!isImageOnlyView && (
             <div className="relative">
               <button
@@ -1568,7 +1564,7 @@ export function BulkGrid({
             </div>
           )}
 
-          {/* Quick Contextual Action when Rows are Selected or Pinned */}
+          {/* Quick Contextual Delete when Rows are Checked */}
           {selectedIds.size > 0 && (
             <button
               type="button"
@@ -1580,7 +1576,7 @@ export function BulkGrid({
             </button>
           )}
 
-          {/* 3. Grid Actions Dropdown (Pinning, Reset Filters, Clear) */}
+          {/* 3. More Controls Dropdown */}
           <div className="relative">
             <button
               type="button"
@@ -1807,7 +1803,7 @@ export function BulkGrid({
                   const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
                   const isEven = displayIdx % 2 === 1;
 
-                  // Crisp 2px dark divider whenever Trim changes from the previous row
+                  // Warm golden-yellow 2px divider whenever Trim changes from the previous row
                   const prevRow =
                     displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
                   const currTrim = row.trim_desc.trim().toLowerCase();
@@ -1819,7 +1815,7 @@ export function BulkGrid({
                     currTrim !== prevTrim;
 
                   const trimDividerClass =
-                    isTrimChange && !isRowPinned ? 'border-t-2 border-t-slate-800' : '';
+                    isTrimChange && !isRowPinned ? 'border-t-2 border-t-amber-400' : '';
 
                   const rowBaseBg = isRowChecked
                     ? 'bg-sky-50'
