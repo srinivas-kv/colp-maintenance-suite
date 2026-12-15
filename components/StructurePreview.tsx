@@ -7,10 +7,10 @@ import {
   CheckCheck,
   CheckCircle2,
   Circle,
+  ClipboardCheck,
   Copy,
   ExternalLink,
   FolderTree,
-  GitFork,
   ImageDown,
   Layers,
   Palette,
@@ -472,15 +472,15 @@ export function StructurePreview({
     return (
       <section className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-12 text-center shadow-md shadow-slate-200/60">
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">
-          <GitFork className="h-6 w-6" />
+          <ClipboardCheck className="h-6 w-6" />
         </div>
         <h2 className="text-base font-bold text-slate-900">
-          No Vehicle Structure or Images Entered Yet
+          No Unit Testing Items Generated Yet
         </h2>
         <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-600">
           Enter vehicle rows or image paths in the <strong>Data Grid</strong>—this page
           automatically organizes your Models, Trims, Drive Types, Colors, and Expected Image
-          Folder Paths with completion tickmarks for quick verification.
+          Folder Paths with completion tickmarks for quick unit testing.
         </p>
         <button
           type="button"
@@ -496,17 +496,17 @@ export function StructurePreview({
 
   return (
     <section className="space-y-5">
-      {/* Top Developer Readiness & Verification Progress Card */}
+      {/* Top Unit Testing Readiness & Verification Progress Card */}
       <div className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-5 py-4 text-white">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-400/15 text-cyan-300 ring-1 ring-cyan-400/30">
-              <GitFork className="h-5 w-5" />
+              <ClipboardCheck className="h-5 w-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-extrabold tracking-tight">
-                  Developer Structure Preview &amp; Verification Reference
+                  Unit Testing — Structure &amp; Image Verification Checklist
                 </h2>
                 <span className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-300">
                   {overallPercent}% Complete
@@ -514,7 +514,7 @@ export function StructurePreview({
               </div>
               <p className="text-xs text-slate-300">
                 Auto-generated from your Data Grid entries. Tick off Trims &amp; Expected Image
-                files as you verify them locally.
+                files as you verify them during unit testing.
               </p>
             </div>
           </div>
@@ -603,7 +603,7 @@ export function StructurePreview({
           <div className="space-y-1">
             <div className="flex items-center justify-between text-xs font-semibold">
               <span className="text-slate-700">
-                Overall Verification Progress:{' '}
+                Overall Unit Testing Progress:{' '}
                 <strong className="text-slate-950">
                   {totalCompletedItems} of {totalChecklistItems} items completed
                 </strong>

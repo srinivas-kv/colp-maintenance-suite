@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ClipboardCheck,
   FileSpreadsheet,
-  GitFork,
   ImageDown,
   Palette,
   Share2,
@@ -479,8 +479,8 @@ export default function ColpWorkspace() {
               onClick={() => setTab('structure')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50"
             >
-              <GitFork className="h-3 w-3 text-indigo-600" />
-              <span>Structure &amp; Verify</span>
+              <ClipboardCheck className="h-3 w-3 text-indigo-600" />
+              <span>Unit Testing</span>
             </button>
 
             <button
