@@ -191,10 +191,11 @@ export function BulkGrid({
   const [pinnedRowIds, setPinnedRowIds] = useState<string[]>([]);
   const [pinsLoaded, setPinsLoaded] = useState(false);
 
-  // Viewport & header dimensions for responsive sticky behavior and row pinning
+  // Viewport & header dimensions for responsive split-pane sizing and row pinning
   const [viewportWidth, setViewportWidth] = useState<number>(1360);
-  const [headerHeight, setHeaderHeight] = useState<number>(44);
+  const [headerHeight, setHeaderHeight] = useState<number>(42);
   const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
+  const [updateRowHeights, setUpdateRowHeights] = useState<Record<string, number>>({});
 
   // Learned Color Code -> { color_description, color_type } dictionary
   const [colorDict, setColorDict] = useState<ColorDictionary>({});
@@ -203,7 +204,7 @@ export function BulkGrid({
   // Single consolidated toolbar dropdown state
   const [openMenu, setOpenMenu] = useState<ActiveToolbarMenu>(null);
 
-  // Excel-style multi-cell selection state (r = actual index in `rows`, c = index in `visibleCols`)
+  // Excel-style multi-cell selection state (r = actual index in `rows`, c = index in `orderedVisibleCols`)
   const [selAnchor, setSelAnchor] = useState<NullableCellCoord>(null);
   const [selFocus, setSelFocus] = useState<NullableCellCoord>(null);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
@@ -211,12 +212,15 @@ export function BulkGrid({
   // Portaled cell dropdown menu state
   const [openDropdown, setOpenDropdown] = useState<NullableOpenDropdown>(null);
 
-  // Horizontal scroll progress
+  // Horizontal scroll progress for right pane
   const [scrollPercent, setScrollPercent] = useState(0);
 
-  const tableRef = useRef<NullableTable>(null);
+  const verticalScrollRef = useRef<NullableDiv>(null);
+  const leftPaneScrollRef = useRef<NullableDiv>(null);
+  const rightPaneScrollRef = useRef<NullableDiv>(null);
+  const leftTableRef = useRef<NullableTable>(null);
+  const rightTableRef = useRef<NullableTable>(null);
   const theadRef = useRef<NullableThead>(null);
-  const scrollRef = useRef<NullableDiv>(null);
   const toolbarRef = useRef<NullableDiv>(null);
   const dropdownMenuRef = useRef<NullableDiv>(null);
 
@@ -275,13 +279,13 @@ export function BulkGrid({
 
   // Track grid container width & sticky thead height
   useEffect(() => {
-    const container = scrollRef.current;
+    const container = verticalScrollRef.current;
     const theadEl = theadRef.current;
     if (!container && !theadEl) return;
 
     const updateMetrics = () => {
-      if (scrollRef.current) {
-        setViewportWidth(scrollRef.current.clientWidth || 1360);
+      if (verticalScrollRef.current) {
+        setViewportWidth(verticalScrollRef.current.clientWidth || 1360);
       }
       if (theadRef.current) {
         const h = Math.round(theadRef.current.getBoundingClientRect().height);
@@ -431,7 +435,7 @@ export function BulkGrid({
     };
   }, [rows]);
 
-  // Filter rows by active workspace view (`SQL_ALL` excludes `Image Only` rows so both stay organized)
+  // Filter rows by active workspace view (`SQL_ALL` excludes `Image Only` rows)
   const filteredRowEntries = useMemo(() => {
     return rows
       .map((row, actualIdx) => ({ row, actualIdx }))
@@ -471,7 +475,7 @@ export function BulkGrid({
     for (const { row } of filteredRowEntries) {
       if (pinnedRowIds.includes(row.id)) {
         offsets[row.id] = currentTop;
-        currentTop += rowHeights[row.id] ?? 39;
+        currentTop += rowHeights[row.id] ?? 38;
         lastId = row.id;
         count++;
       }
@@ -522,7 +526,7 @@ export function BulkGrid({
     setPinnedRowIds([]);
   };
 
-  const visibleCols = useMemo(() => {
+  const baseVisibleCols = useMemo(() => {
     if (isImageOnlyView) {
       return [
         {
@@ -573,34 +577,31 @@ export function BulkGrid({
     });
   }, [isImageOnlyView, columnPreset, enableImageExtraction]);
 
-  const validImageRowsCount = useMemo(() => {
-    return rows.filter(
-      (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
-    ).length;
-  }, [rows]);
-
-  const availableSections = useMemo(() => {
-    const visibleKeySet = new Set(visibleCols.map((c) => c.key));
-    return JUMP_SECTIONS.filter((sec) =>
-      sec.keys.some((k) => visibleKeySet.has(k as keyof ColpRow))
-    );
-  }, [visibleCols]);
-
   const effectivePinnedCols = useMemo(() => {
     return isImageOnlyView ? [] : pinnedCols;
   }, [isImageOnlyView, pinnedCols]);
 
-  // Keep EVERY pinned column at 100% full text width while capping the sticky zone so rightmost columns stay scrollable
+  // Split columns into Left Pinned Pane (100% full width) & Right Unpinned Pane
+  const { pinnedVisibleCols, unpinnedVisibleCols, orderedVisibleCols } = useMemo(() => {
+    const pinnedSet = new Set(effectivePinnedCols);
+    const pinned = baseVisibleCols.filter((c) => pinnedSet.has(c.key));
+    const unpinned = baseVisibleCols.filter((c) => !pinnedSet.has(c.key));
+    return {
+      pinnedVisibleCols: pinned,
+      unpinnedVisibleCols: unpinned,
+      orderedVisibleCols: [...pinned, ...unpinned],
+    };
+  }, [baseVisibleCols, effectivePinnedCols]);
+
+  // Full text widths for EVERY column + Left Pinned Pane viewport sizing (with independent horizontal scroll when limit is reached)
   const {
     colWidths,
-    stickyLeftOffsets,
-    totalFrozenWidth,
-    lastFrozenColKey,
-    frozenColCount,
-    overflowPinnedColCount,
+    leftPaneViewportWidth,
+    leftPaneNeedsScroll,
+    hasPinnedCols,
   } = useMemo(() => {
     const fullWidths: Record<string, number> = {};
-    for (const col of visibleCols) {
+    for (const col of baseVisibleCols) {
       if (FIXED_WIDTH_COLS.has(col.key)) {
         fullWidths[col.key] = isImageOnlyView ? 420 : col.pxWidth;
         continue;
@@ -618,40 +619,49 @@ export function BulkGrid({
       fullWidths[col.key] = Math.max(col.pxWidth, headerWidth, contentWidth);
     }
 
-    const baseLeft = 100; // Checkbox (44px) + Row# & Pin (56px)
-    const maxFrozenArea = Math.max(300, viewportWidth - 360);
-    const offsets: Record<string, number> = {};
-    let currentLeft = baseLeft;
-    let lastKey = '';
-    let frozenCount = 0;
-    let overflowCount = 0;
+    const baseControlsWidth = 100; // Checkbox (44px) + Row# & Pin (56px)
+    const pinnedColsSum = pinnedVisibleCols.reduce(
+      (sum, col) => sum + (fullWidths[col.key] ?? col.pxWidth),
+      0
+    );
+    const totalLeftContentWidth = baseControlsWidth + pinnedColsSum;
 
-    for (const col of visibleCols) {
-      if (!effectivePinnedCols.includes(col.key)) continue;
-      const w = fullWidths[col.key] ?? col.pxWidth;
+    // Reserve at least 360px on the right when unpinned columns exist so they remain comfortably accessible
+    const maxLeftLimit =
+      unpinnedVisibleCols.length === 0
+        ? viewportWidth
+        : Math.max(320, Math.floor(viewportWidth * 0.58));
 
-      if (frozenCount === 0 || currentLeft + w <= maxFrozenArea) {
-        offsets[col.key] = currentLeft;
-        currentLeft += w;
-        lastKey = col.key;
-        frozenCount++;
-      } else {
-        overflowCount++;
-      }
-    }
+    const paneWidth =
+      pinnedVisibleCols.length === 0
+        ? baseControlsWidth
+        : Math.min(totalLeftContentWidth, maxLeftLimit);
 
     return {
       colWidths: fullWidths,
-      stickyLeftOffsets: offsets,
-      totalFrozenWidth: currentLeft,
-      lastFrozenColKey: lastKey,
-      frozenColCount: frozenCount,
-      overflowPinnedColCount: overflowCount,
+      leftPaneViewportWidth: paneWidth,
+      leftPaneNeedsScroll: pinnedVisibleCols.length > 0 && totalLeftContentWidth > maxLeftLimit,
+      hasPinnedCols: pinnedVisibleCols.length > 0,
     };
-  }, [visibleCols, effectivePinnedCols, rows, isImageOnlyView, viewportWidth]);
+  }, [baseVisibleCols, pinnedVisibleCols, unpinnedVisibleCols.length, rows, isImageOnlyView, viewportWidth]);
+
+  const validImageRowsCount = useMemo(() => {
+    return rows.filter(
+      (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
+    ).length;
+  }, [rows]);
+
+  const availableSections = useMemo(() => {
+    const visibleKeySet = new Set(orderedVisibleCols.map((c) => c.key));
+    return JUMP_SECTIONS.filter((sec) =>
+      sec.keys.some((k) => visibleKeySet.has(k as keyof ColpRow))
+    );
+  }, [orderedVisibleCols]);
 
   const togglePinColumn = (colKey: string) => {
     setOpenDropdown(null);
+    setSelAnchor(null);
+    setSelFocus(null);
     setPinnedCols((prev) =>
       prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
     );
@@ -677,23 +687,27 @@ export function BulkGrid({
     }
   };
 
+  // Scroll to section in whichever pane (Left Pinned or Right Unpinned) holds that column
   const jumpToSection = (section: JumpSection) => {
     setOpenDropdown(null);
     setOpenMenu(null);
-    const container = scrollRef.current;
-    const table = tableRef.current;
-    if (!container || !table) return;
-
-    if (section.id === 'core') {
-      container.scrollTo({ left: 0, behavior: 'smooth' });
-      return;
-    }
 
     for (const key of section.keys) {
-      const th = table.querySelector<HTMLElement>(`th[data-col-key="${key}"]`);
-      if (th) {
-        const targetLeft = Math.max(0, th.offsetLeft - totalFrozenWidth - 8);
-        container.scrollTo({ left: targetLeft, behavior: 'smooth' });
+      const leftTh = leftTableRef.current?.querySelector<HTMLElement>(`th[data-col-key="${key}"]`);
+      if (leftTh && leftPaneScrollRef.current) {
+        leftPaneScrollRef.current.scrollTo({
+          left: Math.max(0, leftTh.offsetLeft - 100),
+          behavior: 'smooth',
+        });
+        return;
+      }
+
+      const rightTh = rightTableRef.current?.querySelector<HTMLElement>(`th[data-col-key="${key}"]`);
+      if (rightTh && rightPaneScrollRef.current) {
+        rightPaneScrollRef.current.scrollTo({
+          left: Math.max(0, rightTh.offsetLeft - 8),
+          behavior: 'smooth',
+        });
         return;
       }
     }
@@ -702,14 +716,22 @@ export function BulkGrid({
   const scrollToLastColumn = () => {
     setOpenDropdown(null);
     setOpenMenu(null);
-    const container = scrollRef.current;
-    if (!container) return;
-    container.scrollTo({ left: container.scrollWidth, behavior: 'smooth' });
+    if (rightPaneScrollRef.current && unpinnedVisibleCols.length > 0) {
+      rightPaneScrollRef.current.scrollTo({
+        left: rightPaneScrollRef.current.scrollWidth,
+        behavior: 'smooth',
+      });
+    } else if (leftPaneScrollRef.current) {
+      leftPaneScrollRef.current.scrollTo({
+        left: leftPaneScrollRef.current.scrollWidth,
+        behavior: 'smooth',
+      });
+    }
   };
 
-  const handleGridScroll = useCallback(() => {
+  const handleRightPaneScroll = useCallback(() => {
     setOpenDropdown(null);
-    const container = scrollRef.current;
+    const container = rightPaneScrollRef.current;
     if (!container) return;
 
     const maxScroll = container.scrollWidth - container.clientWidth;
@@ -720,17 +742,29 @@ export function BulkGrid({
     }
   }, []);
 
-  useEffect(() => {
-    handleGridScroll();
-    window.addEventListener('resize', handleGridScroll);
-    return () => window.removeEventListener('resize', handleGridScroll);
-  }, [handleGridScroll, colWidths, visibleCols.length]);
+  const handleLeftPaneScroll = useCallback(() => {
+    setOpenDropdown(null);
+  }, []);
 
-  const handleWheelPan = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!e.shiftKey || !scrollRef.current) return;
+  const handleVerticalScroll = useCallback(() => {
+    setOpenDropdown(null);
+  }, []);
+
+  useEffect(() => {
+    handleRightPaneScroll();
+    window.addEventListener('resize', handleRightPaneScroll);
+    return () => window.removeEventListener('resize', handleRightPaneScroll);
+  }, [handleRightPaneScroll, colWidths, orderedVisibleCols.length]);
+
+  // Hold Shift + Mouse Wheel over either pane to pan that pane horizontally
+  const handlePaneWheelPan = (
+    e: React.WheelEvent<HTMLDivElement>,
+    paneRef: React.RefObject<NullableDiv>
+  ) => {
+    if (!e.shiftKey || !paneRef.current) return;
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       e.preventDefault();
-      scrollRef.current.scrollLeft += e.deltaY;
+      paneRef.current.scrollLeft += e.deltaY;
     }
   };
 
@@ -807,7 +841,10 @@ export function BulkGrid({
       if (dropdownMenuRef.current && dropdownMenuRef.current.contains(target)) {
         return;
       }
-      if (tableRef.current && tableRef.current.contains(target)) {
+      if (leftTableRef.current && leftTableRef.current.contains(target)) {
+        return;
+      }
+      if (rightTableRef.current && rightTableRef.current.contains(target)) {
         return;
       }
       setOpenDropdown(null);
@@ -815,6 +852,14 @@ export function BulkGrid({
     window.addEventListener('mousedown', handleOutsideClick);
     return () => window.removeEventListener('mousedown', handleOutsideClick);
   }, [openDropdown]);
+
+  const isInsideGridTables = (el: HTMLElement | null): boolean => {
+    if (!el) return false;
+    return Boolean(
+      (leftTableRef.current && leftTableRef.current.contains(el)) ||
+        (rightTableRef.current && rightTableRef.current.contains(el))
+    );
+  };
 
   const assignCellValue = useCallback(
     (updated: ColpRow, key: keyof ColpRow, clean: string, allRowsSnapshot: ColpRow[]) => {
@@ -893,7 +938,7 @@ export function BulkGrid({
             if (!visibleRowIdxSet.has(r) || !next[r]) continue;
             const updated = { ...next[r] };
             for (let c = selRange.minC; c <= selRange.maxC; c++) {
-              const colDef = visibleCols[c];
+              const colDef = orderedVisibleCols[c];
               if (!colDef) continue;
               assignCellValue(updated, colDef.key, clean, prev);
             }
@@ -919,7 +964,7 @@ export function BulkGrid({
           if (visibleEntry && next[visibleEntry.actualIdx]) {
             const updated = { ...next[visibleEntry.actualIdx] };
             cells.forEach((cellVal, cOffset) => {
-              const colDef = visibleCols[startColIdx + cOffset];
+              const colDef = orderedVisibleCols[startColIdx + cOffset];
               if (!colDef) return;
               assignCellValue(updated, colDef.key, cellVal.trim(), next);
             });
@@ -935,7 +980,7 @@ export function BulkGrid({
               created.table = workspaceView;
             }
             cells.forEach((cellVal, cOffset) => {
-              const colDef = visibleCols[startColIdx + cOffset];
+              const colDef = orderedVisibleCols[startColIdx + cOffset];
               if (!colDef) return;
               assignCellValue(created, colDef.key, cellVal.trim(), next);
             });
@@ -953,25 +998,24 @@ export function BulkGrid({
       filteredRowEntries,
       isImageOnlyView,
       workspaceView,
-      visibleCols,
+      orderedVisibleCols,
       setRows,
       assignCellValue,
     ]
   );
 
-  // Global Ctrl+C & Delete/Backspace for selected visible cells
+  // Global Ctrl+C & Delete/Backspace for selected visible cells across both panes
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!selRange) return;
 
       const active = document.activeElement as HTMLElement | null;
-      const isOutsideTable =
+      const isOutsideGrid =
         active &&
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) &&
-        tableRef.current &&
-        !tableRef.current.contains(active);
+        !isInsideGridTables(active);
 
-      if (isOutsideTable) return;
+      if (isOutsideGrid) return;
       if (active && active.closest('tr[data-update-set-row="true"]')) return;
 
       const inputEl = active as HTMLInputElement | HTMLTextAreaElement | null;
@@ -995,7 +1039,7 @@ export function BulkGrid({
           if (!row) continue;
           const vals: string[] = [];
           for (let c = selRange.minC; c <= selRange.maxC; c++) {
-            const col = visibleCols[c];
+            const col = orderedVisibleCols[c];
             if (!col) continue;
             vals.push(String(row[col.key] ?? ''));
           }
@@ -1014,7 +1058,7 @@ export function BulkGrid({
             if (!visibleRowIdxSet.has(r) || !next[r]) continue;
             const updated = { ...next[r] };
             for (let c = selRange.minC; c <= selRange.maxC; c++) {
-              const colDef = visibleCols[c];
+              const colDef = orderedVisibleCols[c];
               if (!colDef) continue;
               assignCellValue(updated, colDef.key, '', prev);
             }
@@ -1027,7 +1071,7 @@ export function BulkGrid({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selRange, selectedCellCount, visibleRowIdxSet, rows, visibleCols, setRows, assignCellValue]);
+  }, [selRange, selectedCellCount, visibleRowIdxSet, rows, orderedVisibleCols, setRows, assignCellValue]);
 
   // Global Ctrl+V for pasting across 1 or multiple selected cells
   useEffect(() => {
@@ -1035,20 +1079,19 @@ export function BulkGrid({
       if (!selRange) return;
 
       const active = document.activeElement as HTMLElement | null;
-      const isOutsideTable =
+      const isOutsideGrid =
         active &&
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) &&
-        tableRef.current &&
-        !tableRef.current.contains(active);
+        !isInsideGridTables(active);
 
-      if (isOutsideTable) return;
+      if (isOutsideGrid) return;
       if (active && active.closest('tr[data-update-set-row="true"]')) return;
 
       const raw = e.clipboardData?.getData('text/plain') ?? '';
       if (!raw) return;
 
       const isMultiLineOrTab = raw.includes('\t') || raw.includes('\n');
-      const targetCol = visibleCols[selRange.minC];
+      const targetCol = orderedVisibleCols[selRange.minC];
       const isSpecialSingleCell =
         targetCol &&
         (SELECT_COLS.has(targetCol.key) ||
@@ -1069,7 +1112,7 @@ export function BulkGrid({
 
     window.addEventListener('paste', handleGlobalPaste);
     return () => window.removeEventListener('paste', handleGlobalPaste);
-  }, [selRange, selectedCellCount, visibleCols, applyPasteData]);
+  }, [selRange, selectedCellCount, orderedVisibleCols, applyPasteData]);
 
   const updateRow = (id: string, patch: Partial<ColpRow>) => {
     if (typeof patch.base_price === 'string') {
@@ -1267,7 +1310,7 @@ export function BulkGrid({
     });
   };
 
-  const activeColLabel = selAnchor ? visibleCols[selAnchor.c]?.label || '' : '';
+  const activeColLabel = selAnchor ? orderedVisibleCols[selAnchor.c]?.label || '' : '';
   const learnedColorCount = Object.keys(colorDict).length;
   const duplicateTargetCount =
     selectedIds.size > 0
@@ -1327,6 +1370,162 @@ export function BulkGrid({
       : []),
   ];
 
+  // Helper to render a data cell identically across Left Pinned Pane and Right Unpinned Pane
+  const renderDataCell = (
+    row: ColpRow,
+    actualIdx: number,
+    col: { key: keyof ColpRow; label: string; width: string; pxWidth: number },
+    globalColIdx: number,
+    isPinnedCell: boolean,
+    isRowPinned: boolean,
+    pinnedRowTop: number | undefined,
+    stickyBaseBg: string,
+    trimDividerClass: string,
+    rowBottomBorder: string
+  ) => {
+    const val = String(row[col.key] ?? '');
+    const w = colWidths[col.key] ?? col.pxWidth;
+    const cellSelected = isCellSelected(actualIdx, globalColIdx);
+    const anchor = isAnchorCell(actualIdx, globalColIdx);
+    const isSelectCol = SELECT_COLS.has(col.key);
+    const isDropdownOpen = openDropdown?.r === actualIdx && openDropdown?.c === globalColIdx;
+
+    let cellHighlight = '';
+    if (cellSelected && selectedCellCount > 1) {
+      cellHighlight = anchor
+        ? 'bg-violet-300 ring-2 ring-inset ring-violet-700 text-violet-950 font-semibold'
+        : 'bg-violet-200 ring-1 ring-inset ring-violet-500 text-violet-950 font-medium';
+    } else if (cellSelected) {
+      cellHighlight = 'bg-indigo-100 ring-2 ring-inset ring-indigo-600';
+    } else if (isPinnedCell || isRowPinned) {
+      cellHighlight = stickyBaseBg;
+    }
+
+    const dropdownTextStyle =
+      col.key === 'action'
+        ? cellSelected && selectedCellCount > 1
+          ? 'text-violet-950 font-bold'
+          : `${ACTION_STYLES[row.action]} font-bold`
+        : col.key === 'make'
+        ? 'font-semibold text-slate-900'
+        : 'font-medium text-slate-800';
+
+    const actionChipBg =
+      col.key === 'action' && !cellSelected && row.action
+        ? row.action === 'INSERT'
+          ? 'bg-emerald-100 px-1.5 py-0.5 rounded'
+          : row.action === 'UPDATE'
+          ? 'bg-amber-100 px-1.5 py-0.5 rounded'
+          : 'bg-rose-100 px-1.5 py-0.5 rounded'
+        : '';
+
+    return (
+      <td
+        key={col.key}
+        style={{
+          minWidth: w,
+          width: w,
+          ...(isRowPinned ? { top: pinnedRowTop } : {}),
+        }}
+        onMouseDown={(e) => {
+          if (
+            openDropdown &&
+            (openDropdown.r !== actualIdx || openDropdown.c !== globalColIdx)
+          ) {
+            setOpenDropdown(null);
+          }
+          if (e.shiftKey && selAnchor) {
+            setSelFocus({ r: actualIdx, c: globalColIdx });
+          } else {
+            setSelAnchor({ r: actualIdx, c: globalColIdx });
+            setSelFocus({ r: actualIdx, c: globalColIdx });
+            setIsDraggingSel(true);
+          }
+        }}
+        onMouseEnter={() => {
+          if (isDraggingSel) {
+            setSelFocus({ r: actualIdx, c: globalColIdx });
+          }
+        }}
+        className={`${
+          isRowPinned ? 'sticky z-30' : 'relative'
+        } ${trimDividerClass} ${rowBottomBorder} h-[38px] border-r border-slate-300 p-0 ${cellHighlight}`}
+      >
+        {isSelectCol ? (
+          <div
+            tabIndex={0}
+            onDoubleClick={(e) =>
+              triggerDropdownAtCell(
+                e.currentTarget.parentElement,
+                actualIdx,
+                globalColIdx,
+                row,
+                col.key
+              )
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
+                e.preventDefault();
+                triggerDropdownAtCell(
+                  e.currentTarget.parentElement,
+                  actualIdx,
+                  globalColIdx,
+                  row,
+                  col.key
+                );
+              } else if (e.key === 'Escape' && isDropdownOpen) {
+                e.preventDefault();
+                setOpenDropdown(null);
+              }
+            }}
+            className={`flex h-[37px] w-full cursor-cell items-center justify-between gap-1 px-2.5 outline-none ${dropdownTextStyle}`}
+          >
+            <span className={actionChipBg}>{val || '\u00A0'}</span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                setSelAnchor({ r: actualIdx, c: globalColIdx });
+                setSelFocus({ r: actualIdx, c: globalColIdx });
+                triggerDropdownAtCell(
+                  e.currentTarget.closest('td'),
+                  actualIdx,
+                  globalColIdx,
+                  row,
+                  col.key
+                );
+              }}
+              title={`Select ${col.label}`}
+              className={`shrink-0 rounded p-0.5 transition ${
+                isDropdownOpen
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:bg-slate-200/80 hover:text-slate-700'
+              }`}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <input
+            value={val}
+            placeholder={
+              col.key === 'customCdnPath'
+                ? '/content/dam/.../folder or image.png'
+                : col.key === 'color_code' && isImageOnlyView
+                ? 'e.g. PR6 or fronthero'
+                : col.key === 't1ImageUrl'
+                ? 'https://...'
+                : undefined
+            }
+            onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
+            className="h-[37px] w-full bg-transparent px-2.5 text-slate-900 outline-none select-text"
+          />
+        )}
+      </td>
+    );
+  };
+
   return (
     <section className="space-y-2.5">
       {/* Single Organized Grid Control Bar */}
@@ -1380,9 +1579,7 @@ export function BulkGrid({
               onClick={() => setOpenMenu((m) => (m === 'add' ? null : 'add'))}
               title="Add multiple rows or duplicate rows (x1 to x15)"
               className={`inline-flex items-center rounded-r-xl border-l border-indigo-400/50 px-2 py-1.5 text-white transition ${
-                openMenu === 'add'
-                  ? 'bg-indigo-800'
-                  : 'bg-blue-600 hover:bg-blue-700'
+                openMenu === 'add' ? 'bg-indigo-800' : 'bg-blue-600 hover:bg-blue-700'
               }`}
             >
               <ChevronDown className="h-3.5 w-3.5" />
@@ -1414,7 +1611,8 @@ export function BulkGrid({
                 <div className="border-t border-slate-200 pt-2">
                   <div className="flex items-center justify-between px-2 pb-1.5">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Duplicate {selectedIds.size > 0 ? 'Selected' : 'Visible'} ({duplicateTargetCount})
+                      Duplicate {selectedIds.size > 0 ? 'Selected' : 'Visible'} (
+                      {duplicateTargetCount})
                     </span>
                     <span className="font-mono text-[10px] font-semibold text-indigo-600">
                       x1 – x15
@@ -1682,7 +1880,7 @@ export function BulkGrid({
         </div>
       </div>
 
-      {/* Main Grid Card */}
+      {/* Main Split-Pane Grid Card */}
       <div className="isolate relative z-0 overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-xl shadow-slate-300/40">
         {/* Horizontal Scroll Progress Rail */}
         <div className="h-1 w-full bg-slate-200">
@@ -1692,440 +1890,429 @@ export function BulkGrid({
           />
         </div>
 
-        {/* Scrollable Grid Canvas */}
+        {/* Unified Vertical Scroll Container (both Left Pinned Pane & Right Unpinned Pane scroll vertically together) */}
         <div
-          ref={scrollRef}
-          onScroll={handleGridScroll}
-          onWheel={handleWheelPan}
-          className="studio-dot-grid overflow-auto min-h-[280px] max-h-[calc(100vh-250px)]"
+          ref={verticalScrollRef}
+          onScroll={handleVerticalScroll}
+          className="studio-dot-grid overflow-y-auto overflow-x-hidden min-h-[280px] max-h-[calc(100vh-250px)]"
         >
-          <table
-            ref={tableRef}
-            className="w-max min-w-full border-separate border-spacing-0 bg-white text-sm select-none shadow-xs"
-          >
-            <thead
-              ref={theadRef}
-              className="sticky top-0 z-40 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100"
+          <div className="flex w-full items-stretch">
+            {/* LEFT PANE: Fixed [Checkbox + #] + ALL Pinned Columns (with its own horizontal scroll when needed) */}
+            <div
+              ref={leftPaneScrollRef}
+              onScroll={handleLeftPaneScroll}
+              onWheel={(e) => handlePaneWheelPan(e, leftPaneScrollRef)}
+              style={{
+                width: leftPaneViewportWidth,
+                minWidth: leftPaneViewportWidth,
+                maxWidth: leftPaneViewportWidth,
+              }}
+              className={`shrink-0 ${
+                hasPinnedCols
+                  ? 'overflow-x-auto border-r-2 border-r-cyan-500 shadow-[4px_0_12px_-2px_rgba(15,23,42,0.22)]'
+                  : 'overflow-x-hidden border-r-2 border-r-slate-300'
+              }`}
             >
-              <tr>
-                <th
-                  style={{ left: 0 }}
-                  className="sticky top-0 z-50 border-b-2 border-r border-slate-700 bg-slate-900 p-3 min-w-[44px] w-[44px] text-center"
+              <table
+                ref={leftTableRef}
+                className="w-max min-w-full border-separate border-spacing-0 bg-white text-sm select-none"
+              >
+                <thead
+                  ref={theadRef}
+                  className="sticky top-0 z-40 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100"
                 >
-                  <input
-                    type="checkbox"
-                    checked={allFilteredSelected}
-                    onChange={toggleSelectAll}
-                    className="rounded border-slate-400 accent-indigo-500"
-                  />
-                </th>
-                <th
-                  style={{ left: 44 }}
-                  className={`sticky top-0 z-50 border-b-2 bg-slate-900 px-2 py-3 min-w-[56px] w-[56px] text-center text-slate-300 ${
-                    frozenColCount === 0
-                      ? 'border-r-2 border-r-slate-600'
-                      : 'border-r border-slate-700'
-                  }`}
-                >
-                  #
-                </th>
-                {visibleCols.map((col) => {
-                  const isPinned = effectivePinnedCols.includes(col.key);
-                  const isFrozen = stickyLeftOffsets[col.key] !== undefined;
-                  const isLastFrozen = isFrozen && col.key === lastFrozenColKey;
-                  const w = colWidths[col.key] ?? col.pxWidth;
-                  return (
+                  <tr className="h-[42px]">
                     <th
-                      key={col.key}
-                      data-col-key={col.key}
-                      style={{
-                        minWidth: w,
-                        width: w,
-                        ...(isFrozen ? { left: stickyLeftOffsets[col.key] } : {}),
-                      }}
-                      className={`sticky top-0 border-b-2 px-3 py-3 text-left whitespace-nowrap ${
-                        isFrozen
-                          ? `z-50 bg-indigo-950 text-cyan-200 ${
-                              isLastFrozen
-                                ? 'border-r-2 border-r-cyan-400 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.45)]'
-                                : 'border-r border-indigo-800'
-                            }`
-                          : isPinned
-                          ? 'z-40 border-r border-slate-700 bg-indigo-950/90 text-cyan-200'
-                          : 'z-40 border-r border-slate-700 bg-slate-900'
-                      }`}
+                      style={{ left: 0 }}
+                      className="sticky top-0 z-50 h-[42px] min-w-[44px] w-[44px] border-b-2 border-r border-slate-700 bg-slate-900 p-2.5 text-center"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span>{col.label}</span>
-                        {!isImageOnlyView && (
-                          <button
-                            type="button"
-                            onClick={() => togglePinColumn(col.key)}
-                            title={isPinned ? 'Unpin column' : 'Pin column to left'}
-                            className={`shrink-0 rounded p-1 transition ${
-                              isPinned
-                                ? 'bg-cyan-400/20 text-cyan-300 hover:bg-cyan-400/35'
-                                : 'text-slate-400 hover:bg-slate-700 hover:text-white'
-                            }`}
-                          >
-                            <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
-                          </button>
-                        )}
-                      </div>
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAll}
+                        className="rounded border-slate-400 accent-indigo-500"
+                      />
                     </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRowEntries.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={visibleCols.length + 2}
-                    className="border-b border-slate-300 px-6 py-12 text-center text-xs text-slate-500"
-                  >
-                    No rows in this view yet. Click{' '}
-                    <button
-                      type="button"
-                      onClick={() => handleAddRows(1)}
-                      className="font-bold text-indigo-600 underline hover:text-indigo-800"
+                    <th
+                      style={{ left: 44 }}
+                      className="sticky top-0 z-50 h-[42px] min-w-[56px] w-[56px] border-b-2 border-r border-slate-700 bg-slate-900 px-2 py-2.5 text-center text-slate-300"
                     >
-                      + {isImageOnlyView ? 'Add Image Row' : 'Add Row'}
-                    </button>{' '}
-                    or paste directly from Excel / Google Sheets.
-                  </td>
-                </tr>
-              ) : (
-                filteredRowEntries.map(({ row, actualIdx }, displayIdx) => {
-                  const isRowChecked = selectedIds.has(row.id);
-                  const isRowPinned = pinnedRowTopOffsets[row.id] !== undefined;
-                  const pinnedRowTop = pinnedRowTopOffsets[row.id];
-                  const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
-                  const isEven = displayIdx % 2 === 1;
-
-                  // Warm golden-yellow 2px divider whenever Trim changes from the previous row
-                  const prevRow =
-                    displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
-                  const currTrim = row.trim_desc.trim().toLowerCase();
-                  const prevTrim = prevRow ? prevRow.trim_desc.trim().toLowerCase() : '';
-                  const isTrimChange =
-                    !isImageOnlyView &&
-                    displayIdx > 0 &&
-                    currTrim !== '' &&
-                    currTrim !== prevTrim;
-
-                  const trimDividerClass =
-                    isTrimChange && !isRowPinned ? 'border-t-2 border-t-amber-400' : '';
-
-                  const rowBaseBg = isRowChecked
-                    ? 'bg-sky-50'
-                    : isRowPinned
-                    ? 'bg-indigo-50'
-                    : isEven
-                    ? 'bg-slate-100 hover:bg-indigo-50/60'
-                    : 'bg-white hover:bg-indigo-50/60';
-
-                  const stickyBaseBg = isRowChecked
-                    ? 'bg-sky-100'
-                    : isRowPinned
-                    ? 'bg-indigo-100'
-                    : isEven
-                    ? 'bg-slate-100'
-                    : 'bg-white';
-
-                  const rowBottomBorder = isLastPinnedRow
-                    ? 'border-b-2 border-b-indigo-400 shadow-[0_4px_10px_-2px_rgba(15,23,42,0.18)]'
-                    : 'border-b border-slate-300';
-
-                  return (
-                    <React.Fragment key={row.id}>
-                      <tr
-                        ref={(el) => {
-                          if (el && isRowPinned) {
-                            const h = Math.round(el.getBoundingClientRect().height);
-                            if (h > 0 && rowHeights[row.id] !== h) {
-                              setRowHeights((prev) => ({ ...prev, [row.id]: h }));
-                            }
-                          }
-                        }}
-                        className={`transition-colors ${rowBaseBg}`}
-                      >
-                        <td
-                          style={{
-                            left: 0,
-                            ...(isRowPinned ? { top: pinnedRowTop } : {}),
-                          }}
-                          className={`sticky ${
-                            isRowPinned ? 'z-30' : 'z-20'
-                          } ${trimDividerClass} ${rowBottomBorder} border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
-                            isRowChecked
-                              ? 'border-l-4 border-l-sky-500'
-                              : isRowPinned
-                              ? 'border-l-4 border-l-indigo-500'
-                              : ''
-                          }`}
+                      #
+                    </th>
+                    {pinnedVisibleCols.map((col) => {
+                      const w = colWidths[col.key] ?? col.pxWidth;
+                      return (
+                        <th
+                          key={col.key}
+                          data-col-key={col.key}
+                          style={{ minWidth: w, width: w }}
+                          className="sticky top-0 z-40 h-[42px] border-b-2 border-r border-indigo-800 bg-indigo-950 px-3 py-2.5 text-left whitespace-nowrap text-cyan-200"
                         >
-                          <input
-                            type="checkbox"
-                            checked={isRowChecked}
-                            onChange={() => toggleSelect(row.id)}
-                            className="accent-sky-600"
-                          />
-                        </td>
-                        <td
-                          style={{
-                            left: 44,
-                            ...(isRowPinned ? { top: pinnedRowTop } : {}),
-                          }}
-                          className={`sticky ${
-                            isRowPinned ? 'z-30' : 'z-20'
-                          } ${trimDividerClass} ${rowBottomBorder} px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg} ${
-                            frozenColCount === 0
-                              ? 'border-r-2 border-r-slate-300'
-                              : 'border-r border-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-center justify-center gap-1">
-                            <span
-                              className={
-                                isRowPinned ? 'text-indigo-800 font-extrabold' : 'text-slate-500'
-                              }
-                            >
-                              {displayIdx + 1}
-                            </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{col.label}</span>
                             <button
                               type="button"
-                              onClick={() => togglePinRow(row.id)}
-                              title={isRowPinned ? 'Unpin row' : 'Pin row to top'}
-                              className={`rounded p-0.5 transition ${
-                                isRowPinned
-                                  ? 'bg-indigo-600 text-white shadow-2xs'
-                                  : 'text-slate-300 hover:bg-slate-200 hover:text-slate-700'
-                              }`}
+                              onClick={() => togglePinColumn(col.key)}
+                              title="Unpin column"
+                              className="shrink-0 rounded bg-cyan-400/20 p-1 text-cyan-300 transition hover:bg-cyan-400/35"
                             >
-                              <Pin className={`h-3 w-3 ${isRowPinned ? 'fill-current' : ''}`} />
+                              <Pin className="h-3.5 w-3.5 fill-current" />
                             </button>
                           </div>
-                        </td>
-                        {visibleCols.map((col, cIdx) => {
-                          const val = String(row[col.key] ?? '');
-                          const isFrozenCol = stickyLeftOffsets[col.key] !== undefined;
-                          const isLastFrozenCol = isFrozenCol && col.key === lastFrozenColKey;
-                          const w = colWidths[col.key] ?? col.pxWidth;
-                          const cellSelected = isCellSelected(actualIdx, cIdx);
-                          const anchor = isAnchorCell(actualIdx, cIdx);
-                          const isSelectCol = SELECT_COLS.has(col.key);
-                          const isDropdownOpen =
-                            openDropdown?.r === actualIdx && openDropdown?.c === cIdx;
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRowEntries.length === 0 ? (
+                    <tr className="h-[104px]">
+                      <td
+                        colSpan={pinnedVisibleCols.length + 2}
+                        className="border-b border-slate-300 px-3 py-12 text-center text-xs text-slate-400"
+                      >
+                        —
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRowEntries.map(({ row, actualIdx }, displayIdx) => {
+                      const isRowChecked = selectedIds.has(row.id);
+                      const isRowPinned = pinnedRowTopOffsets[row.id] !== undefined;
+                      const pinnedRowTop = pinnedRowTopOffsets[row.id];
+                      const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
+                      const isEven = displayIdx % 2 === 1;
 
-                          let cellHighlight = '';
-                          if (cellSelected && selectedCellCount > 1) {
-                            cellHighlight = anchor
-                              ? 'bg-violet-300 ring-2 ring-inset ring-violet-700 text-violet-950 font-semibold'
-                              : 'bg-violet-200 ring-1 ring-inset ring-violet-500 text-violet-950 font-medium';
-                          } else if (cellSelected) {
-                            cellHighlight = 'bg-indigo-100 ring-2 ring-inset ring-indigo-600';
-                          } else if (isFrozenCol || isRowPinned) {
-                            cellHighlight = stickyBaseBg;
-                          }
+                      const prevRow =
+                        displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
+                      const currTrim = row.trim_desc.trim().toLowerCase();
+                      const prevTrim = prevRow ? prevRow.trim_desc.trim().toLowerCase() : '';
+                      const isTrimChange =
+                        !isImageOnlyView &&
+                        displayIdx > 0 &&
+                        currTrim !== '' &&
+                        currTrim !== prevTrim;
 
-                          const dropdownTextStyle =
-                            col.key === 'action'
-                              ? cellSelected && selectedCellCount > 1
-                                ? 'text-violet-950 font-bold'
-                                : `${ACTION_STYLES[row.action]} font-bold`
-                              : col.key === 'make'
-                              ? 'font-semibold text-slate-900'
-                              : 'font-medium text-slate-800';
+                      const trimDividerClass =
+                        isTrimChange && !isRowPinned ? 'border-t-2 border-t-amber-400' : '';
 
-                          const actionChipBg =
-                            col.key === 'action' && !cellSelected && row.action
-                              ? row.action === 'INSERT'
-                                ? 'bg-emerald-100 px-1.5 py-0.5 rounded'
-                                : row.action === 'UPDATE'
-                                ? 'bg-amber-100 px-1.5 py-0.5 rounded'
-                                : 'bg-rose-100 px-1.5 py-0.5 rounded'
-                              : '';
+                      const rowBaseBg = isRowChecked
+                        ? 'bg-sky-50'
+                        : isRowPinned
+                        ? 'bg-indigo-50'
+                        : isEven
+                        ? 'bg-slate-100 hover:bg-indigo-50/60'
+                        : 'bg-white hover:bg-indigo-50/60';
 
-                          const stickyCellZ =
-                            isFrozenCol && isRowPinned
-                              ? 'sticky z-30'
-                              : isFrozenCol || isRowPinned
-                              ? 'sticky z-20'
-                              : 'relative';
+                      const stickyBaseBg = isRowChecked
+                        ? 'bg-sky-100'
+                        : isRowPinned
+                        ? 'bg-indigo-100'
+                        : isEven
+                        ? 'bg-slate-100'
+                        : 'bg-white';
 
-                          return (
+                      const rowBottomBorder = isLastPinnedRow
+                        ? 'border-b-2 border-b-indigo-400 shadow-[0_4px_10px_-2px_rgba(15,23,42,0.18)]'
+                        : 'border-b border-slate-300';
+
+                      return (
+                        <React.Fragment key={row.id}>
+                          <tr
+                            ref={(el) => {
+                              if (el && isRowPinned) {
+                                const h = Math.round(el.getBoundingClientRect().height);
+                                if (h > 0 && rowHeights[row.id] !== h) {
+                                  setRowHeights((prev) => ({ ...prev, [row.id]: h }));
+                                }
+                              }
+                            }}
+                            className={`h-[38px] transition-colors ${rowBaseBg}`}
+                          >
                             <td
-                              key={col.key}
                               style={{
-                                minWidth: w,
-                                width: w,
-                                ...(isFrozenCol ? { left: stickyLeftOffsets[col.key] } : {}),
+                                left: 0,
                                 ...(isRowPinned ? { top: pinnedRowTop } : {}),
                               }}
-                              onMouseDown={(e) => {
-                                if (
-                                  openDropdown &&
-                                  (openDropdown.r !== actualIdx || openDropdown.c !== cIdx)
-                                ) {
-                                  setOpenDropdown(null);
-                                }
-                                if (e.shiftKey && selAnchor) {
-                                  setSelFocus({ r: actualIdx, c: cIdx });
-                                } else {
-                                  setSelAnchor({ r: actualIdx, c: cIdx });
-                                  setSelFocus({ r: actualIdx, c: cIdx });
-                                  setIsDraggingSel(true);
-                                }
-                              }}
-                              onMouseEnter={() => {
-                                if (isDraggingSel) {
-                                  setSelFocus({ r: actualIdx, c: cIdx });
-                                }
-                              }}
-                              className={`${stickyCellZ} ${trimDividerClass} ${rowBottomBorder} p-0 ${cellHighlight} ${
-                                isFrozenCol
-                                  ? isLastFrozenCol
-                                    ? 'border-r-2 border-r-indigo-400 shadow-[4px_0_10px_-2px_rgba(15,23,42,0.2)]'
-                                    : 'border-r border-slate-300'
-                                  : 'border-r border-slate-300'
+                              className={`sticky ${
+                                isRowPinned ? 'z-40' : 'z-30'
+                              } ${trimDividerClass} ${rowBottomBorder} h-[38px] border-r border-slate-300 p-2 text-center ${stickyBaseBg} ${
+                                isRowChecked
+                                  ? 'border-l-4 border-l-sky-500'
+                                  : isRowPinned
+                                  ? 'border-l-4 border-l-indigo-500'
+                                  : ''
                               }`}
                             >
-                              {isSelectCol ? (
-                                <div
-                                  tabIndex={0}
-                                  onDoubleClick={(e) =>
-                                    triggerDropdownAtCell(
-                                      e.currentTarget.parentElement,
-                                      actualIdx,
-                                      cIdx,
-                                      row,
-                                      col.key
-                                    )
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
-                                      e.preventDefault();
-                                      triggerDropdownAtCell(
-                                        e.currentTarget.parentElement,
-                                        actualIdx,
-                                        cIdx,
-                                        row,
-                                        col.key
-                                      );
-                                    } else if (e.key === 'Escape' && isDropdownOpen) {
-                                      e.preventDefault();
-                                      setOpenDropdown(null);
-                                    }
-                                  }}
-                                  className={`flex min-h-[36px] w-full cursor-cell items-center justify-between gap-1 px-2.5 py-2 outline-none ${dropdownTextStyle}`}
-                                >
-                                  <span className={actionChipBg}>{val || '\u00A0'}</span>
-                                  <button
-                                    type="button"
-                                    tabIndex={-1}
-                                    onMouseDown={(e) => {
-                                      e.stopPropagation();
-                                      setSelAnchor({ r: actualIdx, c: cIdx });
-                                      setSelFocus({ r: actualIdx, c: cIdx });
-                                      triggerDropdownAtCell(
-                                        e.currentTarget.closest('td'),
-                                        actualIdx,
-                                        cIdx,
-                                        row,
-                                        col.key
-                                      );
-                                    }}
-                                    title={`Select ${col.label}`}
-                                    className={`shrink-0 rounded p-0.5 transition ${
-                                      isDropdownOpen
-                                        ? 'bg-indigo-600 text-white'
-                                        : 'text-slate-400 hover:bg-slate-200/80 hover:text-slate-700'
-                                    }`}
-                                  >
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <input
-                                  value={val}
-                                  placeholder={
-                                    col.key === 'customCdnPath'
-                                      ? '/content/dam/.../folder or image.png'
-                                      : col.key === 'color_code' && isImageOnlyView
-                                      ? 'e.g. PR6 or fronthero'
-                                      : col.key === 't1ImageUrl'
-                                      ? 'https://...'
-                                      : undefined
-                                  }
-                                  onChange={(e) => updateRow(row.id, { [col.key]: e.target.value })}
-                                  className="w-full bg-transparent px-2.5 py-2 text-slate-900 outline-none select-text"
-                                />
-                              )}
+                              <input
+                                type="checkbox"
+                                checked={isRowChecked}
+                                onChange={() => toggleSelect(row.id)}
+                                className="accent-sky-600"
+                              />
                             </td>
-                          );
-                        })}
-                      </tr>
-
-                      {row.action === 'UPDATE' && !isImageOnlyView && (
-                        <tr data-update-set-row="true" className="bg-amber-50">
-                          <td
-                            colSpan={visibleCols.length + 2}
-                            className="border-b border-amber-300 px-4 py-2.5 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-bold text-amber-950">
-                                Row #{displayIdx + 1} SET
-                              </span>
-                              <select
-                                defaultValue=""
-                                disabled={!row.table}
-                                onChange={(e) => {
-                                  if (e.target.value) updateSetField(row.id, e.target.value, '');
-                                  e.target.value = '';
-                                }}
-                                className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-950 disabled:opacity-50"
-                              >
-                                <option value="">
-                                  {row.table ? '+ Add SET Column' : 'Select a Table first'}
-                                </option>
-                                {row.table &&
-                                  TABLE_COLUMNS[row.table].map((c) => (
-                                    <option key={c} value={c}>
-                                      {c}
-                                    </option>
-                                  ))}
-                              </select>
-                              {Object.entries(row.updateSet).map(([col, v]) => (
+                            <td
+                              style={{
+                                left: 44,
+                                ...(isRowPinned ? { top: pinnedRowTop } : {}),
+                              }}
+                              className={`sticky ${
+                                isRowPinned ? 'z-40' : 'z-30'
+                              } ${trimDividerClass} ${rowBottomBorder} h-[38px] border-r border-slate-300 px-1.5 py-2 text-center font-mono text-xs font-bold ${stickyBaseBg}`}
+                            >
+                              <div className="flex items-center justify-center gap-1">
                                 <span
-                                  key={col}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 shadow-xs"
+                                  className={
+                                    isRowPinned
+                                      ? 'font-extrabold text-indigo-800'
+                                      : 'text-slate-500'
+                                  }
                                 >
-                                  <strong className="font-mono text-amber-950">{col} =</strong>
-                                  <input
-                                    value={v}
-                                    onChange={(e) => updateSetField(row.id, col, e.target.value)}
-                                    placeholder="New value"
-                                    className="w-28 border-b border-slate-400 px-1 text-slate-900 outline-none focus:border-amber-600"
-                                  />
-                                  <button
-                                    onClick={() => removeSetField(row.id, col)}
-                                    className="font-bold text-rose-600 hover:text-rose-800"
-                                  >
-                                    ×
-                                  </button>
+                                  {displayIdx + 1}
                                 </span>
-                              ))}
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinRow(row.id)}
+                                  title={isRowPinned ? 'Unpin row' : 'Pin row to top'}
+                                  className={`rounded p-0.5 transition ${
+                                    isRowPinned
+                                      ? 'bg-indigo-600 text-white shadow-2xs'
+                                      : 'text-slate-300 hover:bg-slate-200 hover:text-slate-700'
+                                  }`}
+                                >
+                                  <Pin
+                                    className={`h-3 w-3 ${isRowPinned ? 'fill-current' : ''}`}
+                                  />
+                                </button>
+                              </div>
+                            </td>
+                            {pinnedVisibleCols.map((col, pIdx) =>
+                              renderDataCell(
+                                row,
+                                actualIdx,
+                                col,
+                                pIdx,
+                                true,
+                                isRowPinned,
+                                pinnedRowTop,
+                                stickyBaseBg,
+                                trimDividerClass,
+                                rowBottomBorder
+                              )
+                            )}
+                          </tr>
+
+                          {row.action === 'UPDATE' && !isImageOnlyView && (
+                            <tr
+                              style={{ height: updateRowHeights[row.id] ?? 44 }}
+                              className="bg-amber-50/70"
+                            >
+                              <td
+                                colSpan={pinnedVisibleCols.length + 2}
+                                className="border-b border-amber-300 px-3 py-2 text-[11px] font-bold text-amber-900"
+                              >
+                                Row #{displayIdx + 1} SET →
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* RIGHT PANE: ALL Unpinned Columns (with independent horizontal scrollbar) */}
+            {unpinnedVisibleCols.length > 0 && (
+              <div
+                ref={rightPaneScrollRef}
+                onScroll={handleRightPaneScroll}
+                onWheel={(e) => handlePaneWheelPan(e, rightPaneScrollRef)}
+                className="min-w-0 flex-1 overflow-x-auto"
+              >
+                <table
+                  ref={rightTableRef}
+                  className="w-max min-w-full border-separate border-spacing-0 bg-white text-sm select-none"
+                >
+                  <thead className="sticky top-0 z-40 bg-slate-900 text-xs font-bold uppercase tracking-wider text-slate-100">
+                    <tr className="h-[42px]">
+                      {unpinnedVisibleCols.map((col) => {
+                        const w = colWidths[col.key] ?? col.pxWidth;
+                        return (
+                          <th
+                            key={col.key}
+                            data-col-key={col.key}
+                            style={{ minWidth: w, width: w }}
+                            className="sticky top-0 z-40 h-[42px] border-b-2 border-r border-slate-700 bg-slate-900 px-3 py-2.5 text-left whitespace-nowrap"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span>{col.label}</span>
+                              {!isImageOnlyView && (
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinColumn(col.key)}
+                                  title="Pin column to left pane"
+                                  className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-700 hover:text-white"
+                                >
+                                  <Pin className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRowEntries.length === 0 ? (
+                      <tr className="h-[104px]">
+                        <td
+                          colSpan={unpinnedVisibleCols.length}
+                          className="border-b border-slate-300 px-6 py-12 text-center text-xs text-slate-500"
+                        >
+                          No rows in this view yet. Click{' '}
+                          <button
+                            type="button"
+                            onClick={() => handleAddRows(1)}
+                            className="font-bold text-indigo-600 underline hover:text-indigo-800"
+                          >
+                            + {isImageOnlyView ? 'Add Image Row' : 'Add Row'}
+                          </button>{' '}
+                          or paste directly from Excel / Google Sheets.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRowEntries.map(({ row, actualIdx }, displayIdx) => {
+                        const isRowChecked = selectedIds.has(row.id);
+                        const isRowPinned = pinnedRowTopOffsets[row.id] !== undefined;
+                        const pinnedRowTop = pinnedRowTopOffsets[row.id];
+                        const isLastPinnedRow = isRowPinned && row.id === lastPinnedRowId;
+                        const isEven = displayIdx % 2 === 1;
+
+                        const prevRow =
+                          displayIdx > 0 ? filteredRowEntries[displayIdx - 1].row : null;
+                        const currTrim = row.trim_desc.trim().toLowerCase();
+                        const prevTrim = prevRow ? prevRow.trim_desc.trim().toLowerCase() : '';
+                        const isTrimChange =
+                          !isImageOnlyView &&
+                          displayIdx > 0 &&
+                          currTrim !== '' &&
+                          currTrim !== prevTrim;
+
+                        const trimDividerClass =
+                          isTrimChange && !isRowPinned ? 'border-t-2 border-t-amber-400' : '';
+
+                        const rowBaseBg = isRowChecked
+                          ? 'bg-sky-50'
+                          : isRowPinned
+                          ? 'bg-indigo-50'
+                          : isEven
+                          ? 'bg-slate-100 hover:bg-indigo-50/60'
+                          : 'bg-white hover:bg-indigo-50/60';
+
+                        const stickyBaseBg = isRowChecked
+                          ? 'bg-sky-100'
+                          : isRowPinned
+                          ? 'bg-indigo-100'
+                          : isEven
+                          ? 'bg-slate-100'
+                          : 'bg-white';
+
+                        const rowBottomBorder = isLastPinnedRow
+                          ? 'border-b-2 border-b-indigo-400 shadow-[0_4px_10px_-2px_rgba(15,23,42,0.18)]'
+                          : 'border-b border-slate-300';
+
+                        return (
+                          <React.Fragment key={row.id}>
+                            <tr className={`h-[38px] transition-colors ${rowBaseBg}`}>
+                              {unpinnedVisibleCols.map((col, uIdx) =>
+                                renderDataCell(
+                                  row,
+                                  actualIdx,
+                                  col,
+                                  pinnedVisibleCols.length + uIdx,
+                                  false,
+                                  isRowPinned,
+                                  pinnedRowTop,
+                                  stickyBaseBg,
+                                  trimDividerClass,
+                                  rowBottomBorder
+                                )
+                              )}
+                            </tr>
+
+                            {row.action === 'UPDATE' && !isImageOnlyView && (
+                              <tr
+                                ref={(el) => {
+                                  if (el) {
+                                    const h = Math.round(el.getBoundingClientRect().height);
+                                    if (h > 0 && updateRowHeights[row.id] !== h) {
+                                      setUpdateRowHeights((prev) => ({ ...prev, [row.id]: h }));
+                                    }
+                                  }
+                                }}
+                                data-update-set-row="true"
+                                className="bg-amber-50"
+                              >
+                                <td
+                                  colSpan={unpinnedVisibleCols.length}
+                                  className="border-b border-amber-300 px-4 py-2 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                      defaultValue=""
+                                      disabled={!row.table}
+                                      onChange={(e) => {
+                                        if (e.target.value) updateSetField(row.id, e.target.value, '');
+                                        e.target.value = '';
+                                      }}
+                                      className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-950 disabled:opacity-50"
+                                    >
+                                      <option value="">
+                                        {row.table ? '+ Add SET Column' : 'Select a Table first'}
+                                      </option>
+                                      {row.table &&
+                                        TABLE_COLUMNS[row.table].map((c) => (
+                                          <option key={c} value={c}>
+                                            {c}
+                                          </option>
+                                        ))}
+                                    </select>
+                                    {Object.entries(row.updateSet).map(([col, v]) => (
+                                      <span
+                                        key={col}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 shadow-xs"
+                                      >
+                                        <strong className="font-mono text-amber-950">{col} =</strong>
+                                        <input
+                                          value={v}
+                                          onChange={(e) =>
+                                            updateSetField(row.id, col, e.target.value)
+                                          }
+                                          placeholder="New value"
+                                          className="w-28 border-b border-slate-400 px-1 text-slate-900 outline-none focus:border-amber-600"
+                                        />
+                                        <button
+                                          onClick={() => removeSetField(row.id, col)}
+                                          className="font-bold text-rose-600 hover:text-rose-800"
+                                        >
+                                          ×
+                                        </button>
+                                      </span>
+                                    ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
 
           {/* Quick-Add Strip */}
           <div className="sticky left-0 flex items-center gap-2 p-3">
@@ -2180,13 +2367,14 @@ export function BulkGrid({
               </span>
             )}
 
-            {overflowPinnedColCount > 0 && (
+            {pinnedVisibleCols.length > 0 && (
               <span
-                title="Extra pinned columns scroll horizontally so Model & Trim stay full width"
-                className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-200"
+                title="All pinned columns stay at 100% full width in the left pane with horizontal scrolling"
+                className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200"
               >
                 <Pin className="h-3 w-3" />
-                {frozenColCount} frozen full-width · {overflowPinnedColCount} scrollable
+                {pinnedVisibleCols.length} col{pinnedVisibleCols.length === 1 ? '' : 's'} pinned
+                {leftPaneNeedsScroll ? ' (scroll left pane)' : ''}
               </span>
             )}
 
@@ -2204,7 +2392,7 @@ export function BulkGrid({
               <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
                 Shift + Scroll
               </kbd>
-              Pan Grid
+              Pan Pane
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
