@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   ImageDown,
   Loader2,
+  RefreshCw,
   Square,
   XCircle,
   Zap,
@@ -33,6 +34,7 @@ interface ImageExtractorProps {
 
 interface FetchErrorInfo extends Error {
   code?: 'NOT_FOUND' | 'BLOCKED' | 'ERROR';
+  status?: number;
 }
 
 type SpeedPreset = 'turbo' | 'fast' | 'balanced' | 'safe';
@@ -42,10 +44,13 @@ const SPEED_CONFIG: Record<
   { label: string; concurrency: number; delayMs: number }
 > = {
   turbo: { label: '10x Turbo (10 parallel)', concurrency: 10, delayMs: 0 },
-  fast: { label: '5x Fast (Recommended)', concurrency: 5, delayMs: 0 },
-  balanced: { label: '3x Balanced', concurrency: 3, delayMs: 250 },
-  safe: { label: '1x Safe (Sequential)', concurrency: 1, delayMs: 1200 },
+  fast: { label: '6x Fast (Recommended)', concurrency: 6, delayMs: 0 },
+  balanced: { label: '3x Balanced', concurrency: 3, delayMs: 200 },
+  safe: { label: '1x Safe (Sequential)', concurrency: 1, delayMs: 800 },
 };
+
+const REQUEST_TIMEOUT_MS = 25000;
+const CLIENT_MAX_RETRIES = 2;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -58,7 +63,26 @@ export function ImageExtractor({
   const [isZipping, setIsZipping] = useState(false);
   const [speed, setSpeed] = useState<SpeedPreset>('fast');
   const [notice, setNotice] = useState<NullableString>(null);
+  const [progress, setProgress] = useState<{
+    completed: number;
+    total: number;
+    succeeded: number;
+    failed: number;
+    phase: string;
+  } | null>(null);
+
   const stopRequestedRef = useRef(false);
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  // Keeps already-downloaded blobs in memory so "Retry Failed Only" produces a complete ZIP
+  const blobCacheRef = useRef(new Map<string, Blob>());
+
+  useEffect(() => {
+    const controllers = activeControllersRef.current;
+    return () => {
+      controllers.forEach((c) => c.abort());
+      controllers.clear();
+    };
+  }, []);
 
   const imageRows = rows.filter(
     (r) => (r.customCdnPath?.trim() ?? '') !== '' && r.t1ImageUrl.trim() !== ''
@@ -66,35 +90,105 @@ export function ImageExtractor({
 
   const uniqueUrlCount = new Set(imageRows.map((r) => rewriteT1Url(r.t1ImageUrl))).size;
 
-  const fetchFromServer = async (
+  const failedRowIds = imageRows
+    .filter((r) => {
+      const st = imgStatus[r.id] || '';
+      return st.startsWith('FAILED') || st.startsWith('Not on T1') || st === 'Stopped';
+    })
+    .map((r) => r.id);
+
+  const fetchFromServerOnce = async (
     rewrittenUrl: string,
     rawUrl: string
   ): Promise<{ blob: Blob; strategy: string }> => {
-    const res = await fetch('/api/proxy-image', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: rewrittenUrl, rawUrl }),
-    });
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-    if (res.ok) {
-      return {
-        blob: await res.blob(),
-        strategy: res.headers.get('X-Strategy-Used') || 'server',
-      };
+    try {
+      const res = await fetch('/api/proxy-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: rewrittenUrl, rawUrl }),
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size === 0) {
+          const emptyErr = new Error('Empty image (0 bytes)') as FetchErrorInfo;
+          emptyErr.code = 'ERROR';
+          emptyErr.status = 502;
+          throw emptyErr;
+        }
+        return {
+          blob,
+          strategy: res.headers.get('X-Strategy-Used') || 'server',
+        };
+      }
+
+      const err = await res.json().catch(() => null);
+      const errObj = new Error(
+        err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
+      ) as FetchErrorInfo;
+      errObj.status = res.status;
+      errObj.code =
+        err?.code ||
+        (res.status === 404
+          ? 'NOT_FOUND'
+          : res.status === 403 || res.status === 429
+          ? 'BLOCKED'
+          : 'ERROR');
+      throw errObj;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const timeoutErr = new Error(
+          stopRequestedRef.current ? 'Stopped' : 'Request timed out (25s)'
+        ) as FetchErrorInfo;
+        timeoutErr.code = 'ERROR';
+        timeoutErr.status = 504;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      activeControllersRef.current.delete(controller);
+    }
+  };
+
+  const fetchWithClientRetry = async (
+    rewrittenUrl: string,
+    rawUrl: string
+  ): Promise<{ blob: Blob; strategy: string }> => {
+    let lastErr: FetchErrorInfo | null = null;
+
+    for (let attempt = 1; attempt <= CLIENT_MAX_RETRIES + 1; attempt++) {
+      if (stopRequestedRef.current) {
+        const stopErr = new Error('Stopped') as FetchErrorInfo;
+        stopErr.code = 'ERROR';
+        throw stopErr;
+      }
+
+      try {
+        return await fetchFromServerOnce(rewrittenUrl, rawUrl);
+      } catch (err) {
+        const info = err as FetchErrorInfo;
+        lastErr = info;
+
+        // Do not waste retries on 404 Not Found or manual stop
+        if (info.code === 'NOT_FOUND' || stopRequestedRef.current) {
+          throw info;
+        }
+
+        if (attempt <= CLIENT_MAX_RETRIES) {
+          const backoffMs =
+            info.status === 429 ? attempt * 1500 : attempt * 500 + Math.floor(Math.random() * 250);
+          await sleep(backoffMs);
+        }
+      }
     }
 
-    const err = await res.json().catch(() => null);
-    const errObj = new Error(
-      err?.error || `HTTP ${res.status} ${res.statusText}`.trim()
-    ) as FetchErrorInfo;
-    errObj.code =
-      err?.code ||
-      (res.status === 404
-        ? 'NOT_FOUND'
-        : res.status === 403 || res.status === 429
-        ? 'BLOCKED'
-        : 'ERROR');
-    throw errObj;
+    throw lastErr || new Error('Failed after retries');
   };
 
   const handleDownloadSingle = async (row: ColpRow) => {
@@ -105,13 +199,15 @@ export function ImageExtractor({
     }
 
     setNotice(null);
+    stopRequestedRef.current = false;
     const folder = getFolderFromCdn(cdn);
     const fileName = getFileNameFromCdn(cdn, row.color_code);
     const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
 
     setImgStatus((s) => ({ ...s, [row.id]: 'Downloading...' }));
     try {
-      const { blob, strategy } = await fetchFromServer(rewrittenUrl, row.t1ImageUrl);
+      const { blob, strategy } = await fetchWithClientRetry(rewrittenUrl, row.t1ImageUrl);
+      blobCacheRef.current.set(rewrittenUrl, blob);
 
       if (folder) {
         const zip = new JSZip();
@@ -131,13 +227,19 @@ export function ImageExtractor({
     }
   };
 
-  const handleDownloadImagesZip = async () => {
+  const runBulkDownload = async (onlyFailed = false) => {
+    const failedSet = new Set(failedRowIds);
+    const targetRows = onlyFailed
+      ? imageRows.filter((r) => failedSet.has(r.id))
+      : imageRows;
+
+    if (targetRows.length === 0) return;
+
     setIsZipping(true);
     setNotice(null);
     stopRequestedRef.current = false;
 
     const { concurrency, delayMs } = SPEED_CONFIG[speed];
-    const zip = new JSZip();
 
     interface RowItem {
       row: ColpRow;
@@ -145,6 +247,7 @@ export function ImageExtractor({
       folder: string;
       fileName: string;
       zipPath: string;
+      rewrittenUrl: string;
     }
     interface UrlTask {
       rewrittenUrl: string;
@@ -152,38 +255,65 @@ export function ImageExtractor({
       items: RowItem[];
     }
 
-    const groupMap = new Map<string, UrlTask>();
-    const initialStatuses: Record<string, string> = {};
-
-    imageRows.forEach((row, idx) => {
+    // Build full list of all rows (so Retry Failed Only still packages previously cached blobs too)
+    const allItems: RowItem[] = imageRows.map((row, idx) => {
       const cdn = row.customCdnPath?.trim() || '';
       const folder = getFolderFromCdn(cdn);
       const fileName = getFileNameFromCdn(cdn, row.color_code);
       const rewrittenUrl = rewriteT1Url(row.t1ImageUrl);
       const zipPath = folder ? `color_trim/${folder}/${fileName}` : `color_trim/${fileName}`;
+      return { row, serial: idx + 1, folder, fileName, zipPath, rewrittenUrl };
+    });
 
-      initialStatuses[row.id] = 'Queued...';
+    const targetIdSet = new Set(targetRows.map((r) => r.id));
+    const groupMap = new Map<string, UrlTask>();
+    const initialStatuses: Record<string, string> = {};
 
-      const existing = groupMap.get(rewrittenUrl);
-      const item: RowItem = { row, serial: idx + 1, folder, fileName, zipPath };
+    for (const item of allItems) {
+      if (!targetIdSet.has(item.row.id)) continue;
+      initialStatuses[item.row.id] = 'Queued...';
+
+      const existing = groupMap.get(item.rewrittenUrl);
       if (existing) {
         existing.items.push(item);
       } else {
-        groupMap.set(rewrittenUrl, {
-          rewrittenUrl,
-          rawUrl: row.t1ImageUrl,
+        groupMap.set(item.rewrittenUrl, {
+          rewrittenUrl: item.rewrittenUrl,
+          rawUrl: item.row.t1ImageUrl,
           items: [item],
         });
       }
-    });
+    }
 
     setImgStatus((prev) => ({ ...prev, ...initialStatuses }));
 
     const tasks = Array.from(groupMap.values());
     const failedRows: { serial: number; line: string }[] = [];
-    let downloadedCount = 0;
-    let blockedHits = 0;
+    let completedTasks = 0;
+    let succeededRows = 0;
+    let failedRowCount = 0;
     let nextTaskIdx = 0;
+    let consecutive429 = 0;
+
+    // Throttled UI status buffer so 800 rows never freeze the browser
+    const pendingStatusPatch: Record<string, string> = {};
+    const flushUi = (phase = 'Downloading...') => {
+      if (Object.keys(pendingStatusPatch).length > 0) {
+        const snapshot = { ...pendingStatusPatch };
+        for (const k of Object.keys(pendingStatusPatch)) delete pendingStatusPatch[k];
+        setImgStatus((prev) => ({ ...prev, ...snapshot }));
+      }
+      setProgress({
+        completed: completedTasks,
+        total: tasks.length,
+        succeeded: succeededRows,
+        failed: failedRowCount,
+        phase,
+      });
+    };
+
+    const uiFlushTimer = setInterval(() => flushUi('Downloading...'), 150);
+    flushUi('Downloading...');
 
     const runWorker = async () => {
       while (true) {
@@ -193,63 +323,75 @@ export function ImageExtractor({
         const task = tasks[myIdx];
 
         if (stopRequestedRef.current) {
-          setImgStatus((prev) => {
-            const patch: Record<string, string> = {};
-            task.items.forEach((it) => (patch[it.row.id] = 'Stopped'));
-            return { ...prev, ...patch };
+          task.items.forEach((it) => {
+            pendingStatusPatch[it.row.id] = 'Stopped';
           });
+          completedTasks++;
           continue;
         }
 
-        setImgStatus((prev) => {
-          const patch: Record<string, string> = {};
-          task.items.forEach((it) => (patch[it.row.id] = 'Downloading...'));
-          return { ...prev, ...patch };
+        // Reuse in-memory blob if already downloaded in this session
+        const cachedBlob = !onlyFailed ? blobCacheRef.current.get(task.rewrittenUrl) : undefined;
+        if (cachedBlob) {
+          task.items.forEach((it) => {
+            pendingStatusPatch[it.row.id] = 'Downloaded (Session Cache)';
+            succeededRows++;
+          });
+          completedTasks++;
+          continue;
+        }
+
+        task.items.forEach((it) => {
+          pendingStatusPatch[it.row.id] = 'Downloading...';
         });
 
         try {
-          const { blob, strategy } = await fetchFromServer(task.rewrittenUrl, task.rawUrl);
-          task.items.forEach((it) => {
-            zip.file(it.zipPath, blob);
-            downloadedCount++;
-          });
+          const { blob, strategy } = await fetchWithClientRetry(task.rewrittenUrl, task.rawUrl);
+          consecutive429 = 0;
+          blobCacheRef.current.set(task.rewrittenUrl, blob);
 
-          setImgStatus((prev) => {
-            const patch: Record<string, string> = {};
-            task.items.forEach((it, i) => {
-              patch[it.row.id] = i === 0 ? `Downloaded (${strategy})` : 'Downloaded (Cached)';
-            });
-            return { ...prev, ...patch };
+          task.items.forEach((it, i) => {
+            pendingStatusPatch[it.row.id] =
+              i === 0 ? `Downloaded (${strategy})` : 'Downloaded (Deduplicated)';
+            succeededRows++;
           });
         } catch (err) {
           const info = err as FetchErrorInfo;
+          const isStopped = stopRequestedRef.current || info.message === 'Stopped';
           const isNotFound = info.code === 'NOT_FOUND';
-          const statusLabel = isNotFound
+          const statusLabel = isStopped
+            ? 'Stopped'
+            : isNotFound
             ? `Not on T1: ${info.message}`
             : `FAILED: ${info.message}`;
 
-          setImgStatus((prev) => {
-            const patch: Record<string, string> = {};
-            task.items.forEach((it) => (patch[it.row.id] = statusLabel));
-            return { ...prev, ...patch };
-          });
-
           task.items.forEach((it) => {
-            failedRows.push({
-              serial: it.serial,
-              line: `${it.serial},"${it.folder}",${it.fileName},"${info.message}","${task.rewrittenUrl}"`,
-            });
+            pendingStatusPatch[it.row.id] = statusLabel;
+            if (!isStopped) {
+              failedRowCount++;
+              failedRows.push({
+                serial: it.serial,
+                line: `${it.serial},"${it.folder}",${it.fileName},"${info.message.replace(
+                  /"/g,
+                  '""'
+                )}","${task.rewrittenUrl}"`,
+              });
+            }
           });
 
-          if (info.code === 'BLOCKED') {
-            blockedHits++;
-            if (blockedHits >= 3) {
-              stopRequestedRef.current = true;
-              setNotice(
-                'Rate limit / IP block detected—stopped remaining downloads. Try switching speed to "3x Balanced" or "1x Safe".'
-              );
-            }
+          // Adaptive cooldown on 429 rate-limit WITHOUT stopping the batch
+          if (info.status === 429 && !stopRequestedRef.current) {
+            consecutive429++;
+            const coolMs = Math.min(4000, consecutive429 * 1000);
+            setNotice(
+              `T1 rate-limit detected—brief ${Math.round(
+                coolMs / 1000
+              )}s cooldown, continuing automatically...`
+            );
+            await sleep(coolMs);
           }
+        } finally {
+          completedTasks++;
         }
 
         if (delayMs > 0 && !stopRequestedRef.current) {
@@ -261,8 +403,36 @@ export function ImageExtractor({
     const workerCount = Math.min(concurrency, tasks.length);
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-    if (downloadedCount > 0) {
-      const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    clearInterval(uiFlushTimer);
+    flushUi('Packaging ZIP...');
+
+    // Build complete ZIP from all rows that have a valid downloaded blob in cache
+    const zip = new JSZip();
+    let packagedCount = 0;
+    const seenPaths = new Set<string>();
+
+    for (const item of allItems) {
+      const blob = blobCacheRef.current.get(item.rewrittenUrl);
+      if (!blob) continue;
+      if (seenPaths.has(item.zipPath)) continue;
+      seenPaths.add(item.zipPath);
+      zip.file(item.zipPath, blob);
+      packagedCount++;
+    }
+
+    if (packagedCount > 0) {
+      const zipBlob = await zip.generateAsync(
+        { type: 'blob', compression: 'STORE' },
+        (meta) => {
+          setProgress({
+            completed: tasks.length,
+            total: tasks.length,
+            succeeded: succeededRows,
+            failed: failedRowCount,
+            phase: `Packaging ZIP (${packagedCount} files)... ${Math.round(meta.percent)}%`,
+          });
+        }
+      );
       downloadFile(zipBlob, 'color_trim.zip', 'application/zip');
     }
 
@@ -273,13 +443,25 @@ export function ImageExtractor({
         ...failedRows.map((f) => f.line),
       ].join('\n');
       downloadFile(csv, 'FailedDownloads.csv', 'text/csv');
+      setNotice(
+        `Finished: ${packagedCount} images saved to color_trim.zip, ${failedRows.length} failed (see FailedDownloads.csv). Use "Retry Failed" to re-try only the failed URLs.`
+      );
+    } else if (stopRequestedRef.current) {
+      setNotice(
+        `Stopped by user. ${packagedCount} already-downloaded images were saved to color_trim.zip.`
+      );
+    } else {
+      setNotice(null);
     }
 
+    setProgress(null);
     setIsZipping(false);
   };
 
   const handleStopZip = () => {
     stopRequestedRef.current = true;
+    activeControllersRef.current.forEach((c) => c.abort());
+    activeControllersRef.current.clear();
   };
 
   const handleExportPowerShellCsv = () => {
@@ -318,6 +500,11 @@ export function ImageExtractor({
     );
   }
 
+  const pct =
+    progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
+      : 0;
+
   return (
     <section className="overflow-hidden rounded-2xl border-2 border-slate-300 bg-white shadow-lg shadow-slate-200/70">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-300 bg-slate-50/80 px-5 py-4">
@@ -326,7 +513,7 @@ export function ImageExtractor({
             Image Extractor Queue ({imageRows.length} rows · {uniqueUrlCount} unique URLs)
           </h2>
           <p className="text-xs text-slate-600">
-            Parallel Keep-Alive server downloads with instant ZIP packaging and URL deduplication.
+            Resilient parallel downloads with auto-retry, deduplication, and instant STORE ZIP packaging.
           </p>
         </div>
 
@@ -357,6 +544,17 @@ export function ImageExtractor({
             Export CSV
           </button>
 
+          {!isZipping && failedRowIds.length > 0 && (
+            <button
+              onClick={() => runBulkDownload(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 shadow-xs transition hover:bg-amber-100"
+              title="Retry only the failed/stopped rows and package all downloaded images into color_trim.zip"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry Failed ({failedRowIds.length})
+            </button>
+          )}
+
           {isZipping ? (
             <button
               onClick={handleStopZip}
@@ -368,7 +566,7 @@ export function ImageExtractor({
           ) : (
             <button
               disabled={imageRows.length === 0}
-              onClick={handleDownloadImagesZip}
+              onClick={() => runBulkDownload(false)}
               className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
@@ -377,6 +575,28 @@ export function ImageExtractor({
           )}
         </div>
       </div>
+
+      {progress && (
+        <div className="border-b border-indigo-200 bg-indigo-50/70 px-5 py-3">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-indigo-950">
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+              {progress.phase}
+            </span>
+            <span className="font-mono text-[11px]">
+              {progress.completed} / {progress.total} unique URLs ({pct}%) ·{' '}
+              <span className="text-emerald-700">{progress.succeeded} OK</span> ·{' '}
+              <span className="text-rose-700">{progress.failed} Failed</span>
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-indigo-200/80">
+            <div
+              style={{ width: `${pct}%` }}
+              className="h-full bg-gradient-to-r from-indigo-600 to-cyan-500 transition-all duration-150"
+            />
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className="flex items-center gap-2.5 border-b border-amber-300 bg-amber-50 px-5 py-3 text-xs font-semibold text-amber-950">

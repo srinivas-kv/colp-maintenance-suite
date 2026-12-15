@@ -11,15 +11,40 @@ const PS_USER_AGENT =
 
 const keepAliveHttpAgent = new http.Agent({
     keepAlive: true,
-    maxSockets: 16,
+    keepAliveMsecs: 15000,
+    maxSockets: 64,
+    maxFreeSockets: 32,
 });
 
 const keepAliveHttpsAgent = new https.Agent({
     keepAlive: true,
-    maxSockets: 16,
+    keepAliveMsecs: 15000,
+    maxSockets: 64,
+    maxFreeSockets: 32,
     minVersion: 'TLSv1.2',
     maxVersion: 'TLSv1.2',
 });
+
+// Lightweight in-memory LRU cache for identical T1 URLs within a warm instance
+const MAX_CACHE_ENTRIES = 150;
+const imageCache = new Map<string, { buffer: Buffer; contentType: string; strategy: string }>();
+
+function getCachedImage(key: string) {
+    const hit = imageCache.get(key);
+    if (!hit) return null;
+    // Refresh LRU order
+    imageCache.delete(key);
+    imageCache.set(key, hit);
+    return hit;
+}
+
+function setCachedImage(key: string, value: { buffer: Buffer; contentType: string; strategy: string }) {
+    if (imageCache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = imageCache.keys().next().value;
+        if (oldestKey) imageCache.delete(oldestKey);
+    }
+    imageCache.set(key, value);
+}
 
 interface FetchResult {
     ok: boolean;
@@ -27,6 +52,12 @@ interface FetchResult {
     contentType: string;
     buffer?: Buffer;
     error?: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableStatus(status: number): boolean {
+    return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
 function cleanRawUrl(rawUrl: string): string {
@@ -66,23 +97,31 @@ function rewriteT1Url(rawUrl: string): string {
     return normalized;
 }
 
-function fetchViaHttp1(
+function fetchViaHttp1Once(
     targetUrlStr: string,
     proxyUrlStr?: string,
-    redirectsLeft = 5
+    redirectsLeft = 5,
+    timeoutMs = 14000
 ): Promise<FetchResult> {
     return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result: FetchResult) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+        };
+
         let targetUrl: URL;
         try {
             targetUrl = new URL(targetUrlStr);
         } catch {
-            resolve({ ok: false, status: 400, contentType: '', error: 'Invalid URL' });
+            finish({ ok: false, status: 400, contentType: '', error: 'Invalid URL' });
             return;
         }
 
         const headers: Record<string, string> = {
             'User-Agent': PS_USER_AGENT,
-            Accept: '*/*',
+            Accept: 'image/png,image/*,*/*;q=0.8',
             Connection: proxyUrlStr ? 'close' : 'keep-alive',
         };
 
@@ -97,7 +136,7 @@ function fetchViaHttp1(
             ) {
                 res.resume();
                 const nextUrl = new URL(res.headers.location, targetUrl).toString();
-                fetchViaHttp1(nextUrl, proxyUrlStr, redirectsLeft - 1).then(resolve);
+                fetchViaHttp1Once(nextUrl, proxyUrlStr, redirectsLeft - 1, timeoutMs).then(finish);
                 return;
             }
 
@@ -108,7 +147,7 @@ function fetchViaHttp1(
                 const contentType = res.headers['content-type'] || 'application/octet-stream';
 
                 if (status < 200 || status >= 300) {
-                    resolve({
+                    finish({
                         ok: false,
                         status,
                         contentType,
@@ -118,7 +157,7 @@ function fetchViaHttp1(
                 }
 
                 if (!contentType.startsWith('image/') || buffer.byteLength === 0) {
-                    resolve({
+                    finish({
                         ok: false,
                         status: 403,
                         contentType,
@@ -127,10 +166,10 @@ function fetchViaHttp1(
                     return;
                 }
 
-                resolve({ ok: true, status: 200, contentType, buffer });
+                finish({ ok: true, status: 200, contentType, buffer });
             });
             res.on('error', (err) => {
-                resolve({ ok: false, status: 502, contentType: '', error: err.message });
+                finish({ ok: false, status: 502, contentType: '', error: err.message });
             });
         };
 
@@ -139,7 +178,7 @@ function fetchViaHttp1(
             try {
                 proxyUrl = new URL(proxyUrlStr);
             } catch {
-                resolve({ ok: false, status: 500, contentType: '', error: 'Invalid UPSTREAM_PROXY_URL' });
+                finish({ ok: false, status: 500, contentType: '', error: 'Invalid UPSTREAM_PROXY_URL' });
                 return;
             }
 
@@ -161,13 +200,13 @@ function fetchViaHttp1(
                 method: 'CONNECT',
                 path: `${targetUrl.hostname}:${targetPort}`,
                 headers: connectHeaders,
-                timeout: 12000,
+                timeout: timeoutMs,
             });
 
             connectReq.on('connect', (proxyRes, socket) => {
                 if (proxyRes.statusCode !== 200) {
                     socket.destroy();
-                    resolve({
+                    finish({
                         ok: false,
                         status: proxyRes.statusCode || 502,
                         contentType: '',
@@ -191,27 +230,29 @@ function fetchViaHttp1(
                         method: 'GET',
                         headers,
                         createConnection: () => tlsSocket,
-                        timeout: 12000,
+                        timeout: timeoutMs,
                     },
                     handleResponse
                 );
 
                 req.on('timeout', () => {
                     req.destroy();
-                    resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
+                    tlsSocket.destroy();
+                    finish({ ok: false, status: 504, contentType: '', error: 'Timeout' });
                 });
                 req.on('error', (err) => {
-                    resolve({ ok: false, status: 502, contentType: '', error: err.message });
+                    tlsSocket.destroy();
+                    finish({ ok: false, status: 502, contentType: '', error: err.message });
                 });
                 req.end();
             });
 
             connectReq.on('timeout', () => {
                 connectReq.destroy();
-                resolve({ ok: false, status: 504, contentType: '', error: 'Proxy timeout' });
+                finish({ ok: false, status: 504, contentType: '', error: 'Proxy timeout' });
             });
             connectReq.on('error', (err) => {
-                resolve({ ok: false, status: 502, contentType: '', error: err.message });
+                finish({ ok: false, status: 502, contentType: '', error: err.message });
             });
             connectReq.end();
             return;
@@ -227,7 +268,7 @@ function fetchViaHttp1(
                     method: 'GET',
                     headers,
                     agent: keepAliveHttpAgent,
-                    timeout: 10000,
+                    timeout: timeoutMs,
                 },
                 handleResponse
             )
@@ -239,50 +280,80 @@ function fetchViaHttp1(
                     method: 'GET',
                     headers,
                     agent: keepAliveHttpsAgent,
-                    timeout: 10000,
+                    timeout: timeoutMs,
                 },
                 handleResponse
             );
 
         req.on('timeout', () => {
             req.destroy();
-            resolve({ ok: false, status: 504, contentType: '', error: 'Timeout' });
+            finish({ ok: false, status: 504, contentType: '', error: 'Timeout' });
         });
         req.on('error', (err) => {
-            resolve({ ok: false, status: 502, contentType: '', error: err.message });
+            finish({ ok: false, status: 502, contentType: '', error: err.message });
         });
         req.end();
     });
 }
 
-async function fetchViaExternalRelay(relayUrl: string): Promise<FetchResult> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    try {
-        const res = await fetch(relayUrl, {
-            method: 'GET',
-            headers: { Accept: 'image/png,image/*,*/*;q=0.8' },
-            cache: 'no-store',
-            signal: controller.signal,
-        });
+async function fetchViaHttp1WithRetry(
+    targetUrlStr: string,
+    proxyUrlStr?: string,
+    maxAttempts = 3
+): Promise<FetchResult> {
+    let lastRes: FetchResult = { ok: false, status: 502, contentType: '', error: 'Failed' };
 
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok) {
-            return { ok: false, status: res.status, contentType, error: `HTTP ${res.status}` };
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        lastRes = await fetchViaHttp1Once(targetUrlStr, proxyUrlStr);
+        if (lastRes.ok) return lastRes;
+        if (!isRetryableStatus(lastRes.status) || attempt === maxAttempts) {
+            return lastRes;
         }
-
-        const arr = await res.arrayBuffer();
-        if (!contentType.startsWith('image/') || arr.byteLength === 0) {
-            return { ok: false, status: 403, contentType, error: `Non-image (${contentType})` };
-        }
-
-        return { ok: true, status: 200, contentType, buffer: Buffer.from(arr) };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Relay error';
-        return { ok: false, status: 502, contentType: '', error: msg };
-    } finally {
-        clearTimeout(timer);
+        await sleep(attempt * 350 + Math.floor(Math.random() * 200));
     }
+
+    return lastRes;
+}
+
+async function fetchViaExternalRelay(relayUrl: string, maxAttempts = 2): Promise<FetchResult> {
+    let lastRes: FetchResult = { ok: false, status: 502, contentType: '', error: 'Relay error' };
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 16000);
+        try {
+            const res = await fetch(relayUrl, {
+                method: 'GET',
+                headers: { Accept: 'image/png,image/*,*/*;q=0.8' },
+                cache: 'no-store',
+                signal: controller.signal,
+            });
+
+            const contentType = res.headers.get('content-type') || '';
+            if (!res.ok) {
+                lastRes = { ok: false, status: res.status, contentType, error: `HTTP ${res.status}` };
+            } else {
+                const arr = await res.arrayBuffer();
+                if (!contentType.startsWith('image/') || arr.byteLength === 0) {
+                    lastRes = { ok: false, status: 403, contentType, error: `Non-image (${contentType})` };
+                } else {
+                    return { ok: true, status: 200, contentType, buffer: Buffer.from(arr) };
+                }
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Relay error';
+            lastRes = { ok: false, status: 502, contentType: '', error: msg };
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if (!isRetryableStatus(lastRes.status) || attempt === maxAttempts) {
+            return lastRes;
+        }
+        await sleep(attempt * 400);
+    }
+
+    return lastRes;
 }
 
 export async function POST(req: NextRequest) {
@@ -296,6 +367,18 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Missing image URL', code: 'ERROR' }, { status: 400 });
         }
 
+        const cacheKey = `${preserveUrl ? 'EXACT' : 'T1'}::${(inputUrl || inputRawUrl).trim()}`;
+        const cached = getCachedImage(cacheKey);
+        if (cached) {
+            return new NextResponse(new Uint8Array(cached.buffer), {
+                status: 200,
+                headers: {
+                    'Content-Type': cached.contentType,
+                    'X-Strategy-Used': `${cached.strategy}-cache`,
+                },
+            });
+        }
+
         const scraperApiKey = process.env.SCRAPER_API_KEY?.trim() || '';
         const upstreamProxyUrl = process.env.UPSTREAM_PROXY_URL?.trim() || '';
 
@@ -306,6 +389,11 @@ export async function POST(req: NextRequest) {
         const tryStep = async (label: string, fn: () => Promise<FetchResult>) => {
             const res = await fn();
             if (res.ok && res.buffer) {
+                setCachedImage(cacheKey, {
+                    buffer: res.buffer,
+                    contentType: res.contentType,
+                    strategy: label,
+                });
                 return new NextResponse(new Uint8Array(res.buffer), {
                     status: 200,
                     headers: {
@@ -334,12 +422,12 @@ export async function POST(req: NextRequest) {
 
             if (upstreamProxyUrl) {
                 const hit = await tryStep('upstream-proxy', () =>
-                    fetchViaHttp1(exactUrl, upstreamProxyUrl)
+                    fetchViaHttp1WithRetry(exactUrl, upstreamProxyUrl)
                 );
                 if (hit) return hit;
             }
 
-            const exactHit = await tryStep('ps-http1', () => fetchViaHttp1(exactUrl));
+            const exactHit = await tryStep('ps-http1', () => fetchViaHttp1WithRetry(exactUrl));
             if (exactHit) return exactHit;
 
             const isBlocked = lastStatus === 403 || lastStatus === 429;
@@ -369,21 +457,25 @@ export async function POST(req: NextRequest) {
 
         if (upstreamProxyUrl) {
             const hit = await tryStep('upstream-proxy', () =>
-                fetchViaHttp1(rewrittenUrl, upstreamProxyUrl)
+                fetchViaHttp1WithRetry(rewrittenUrl, upstreamProxyUrl)
             );
             if (hit) return hit;
         }
 
-        const psHit = await tryStep('ps-http1', () => fetchViaHttp1(rewrittenUrl));
+        const psHit = await tryStep('ps-http1', () => fetchViaHttp1WithRetry(rewrittenUrl));
         if (psHit) return psHit;
 
         if (singleAmpUrl) {
-            const singleAmpHit = await tryStep('ps-single-amp', () => fetchViaHttp1(singleAmpUrl));
+            const singleAmpHit = await tryStep('ps-single-amp', () =>
+                fetchViaHttp1WithRetry(singleAmpUrl, undefined, 2)
+            );
             if (singleAmpHit) return singleAmpHit;
         }
 
         if (cleanedRawUrl && cleanedRawUrl !== rewrittenUrl) {
-            const rawHit = await tryStep('ps-raw', () => fetchViaHttp1(cleanedRawUrl));
+            const rawHit = await tryStep('ps-raw', () =>
+                fetchViaHttp1WithRetry(cleanedRawUrl, undefined, 2)
+            );
             if (rawHit) return rawHit;
         }
 
