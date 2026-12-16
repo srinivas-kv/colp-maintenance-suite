@@ -1,11 +1,16 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   FileSpreadsheet,
+  FolderLock,
   ImageDown,
+  Loader2,
   Palette,
   Share2,
   Terminal,
@@ -23,6 +28,13 @@ import {
   getNextRowId,
   syncRowIdCounter,
 } from '@/lib/colp-engine';
+import {
+  GoogleUser,
+  loadWorkspaceFromDrive,
+  saveWorkspaceToDrive,
+  signInWithGoogle,
+  signOutGoogle,
+} from '@/lib/google-drive-storage';
 import { SharePayload, exportStyledExcelXlsx } from '@/lib/share-utils';
 import { Header } from '@/components/Header';
 import { Footer } from '@/components/Footer';
@@ -42,9 +54,10 @@ import { ShareBatchModal } from '@/components/ShareBatchModal';
 
 const STORAGE_KEY = 'colp_maintenance_rows_v1';
 const COLOR_CODE_STORAGE_KEY = 'colp_color_code_rows_v1';
-const HISTORY_STORAGE_KEY = 'colp_maintenance_history_v1';
 const IMAGE_TOGGLE_KEY = 'colp_image_extraction_enabled_v1';
 const MAX_HISTORY_BATCHES = 100;
+
+type DriveSyncStatus = 'idle' | 'loading' | 'saving' | 'synced' | 'error';
 
 function hasAnyRowData(rows: ColpRow[]): boolean {
   return rows.some((r) => {
@@ -127,6 +140,13 @@ export default function ColpWorkspace() {
     sourceLabel: 'Dashboard' | 'History';
   } | null>(null);
 
+  // Optional Google Sign-In & Drive Sync state
+  const [googleUser, setGoogleUser] = useState<GoogleUser | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
+  const [driveSyncStatus, setDriveSyncStatus] = useState<DriveSyncStatus>('idle');
+  const driveHydratedRef = useRef(false);
+
+  // Load local draft (active grid & color codes only — history is strictly Google Drive when signed in)
   useEffect(() => {
     try {
       const savedRows = localStorage.getItem(STORAGE_KEY);
@@ -143,14 +163,6 @@ export default function ColpWorkspace() {
         const parsedCC = JSON.parse(savedColorCodes);
         if (Array.isArray(parsedCC) && parsedCC.length > 0) {
           setColorCodeRows(parsedCC);
-        }
-      }
-
-      const savedHistory = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (savedHistory) {
-        const parsedHistory = JSON.parse(savedHistory);
-        if (Array.isArray(parsedHistory)) {
-          setHistory(deduplicateHistory(parsedHistory));
         }
       }
 
@@ -185,22 +197,6 @@ export default function ColpWorkspace() {
 
   useEffect(() => {
     if (!hydrated) return;
-    let slice = history.slice(0, MAX_HISTORY_BATCHES);
-    while (slice.length > 0) {
-      try {
-        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(slice));
-        break;
-      } catch {
-        slice = slice.slice(0, slice.length - 5);
-      }
-    }
-    if (history.length === 0) {
-      localStorage.removeItem(HISTORY_STORAGE_KEY);
-    }
-  }, [history, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
     try {
       localStorage.setItem(IMAGE_TOGGLE_KEY, String(enableImageExtraction));
     } catch {
@@ -208,12 +204,87 @@ export default function ColpWorkspace() {
     }
   }, [enableImageExtraction, hydrated]);
 
+  // Debounced auto-save to Google Drive whenever signed in
+  useEffect(() => {
+    if (!googleUser || !driveHydratedRef.current) return;
+
+    const timer = setTimeout(async () => {
+      setDriveSyncStatus('saving');
+      try {
+        await saveWorkspaceToDrive(googleUser.accessToken, {
+          rows,
+          colorCodeRows,
+          history,
+          enableImageExtraction,
+          updatedAt: new Date().toISOString(),
+        });
+        setDriveSyncStatus('synced');
+      } catch {
+        setDriveSyncStatus('error');
+      }
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [googleUser, rows, colorCodeRows, history, enableImageExtraction]);
+
+  const handleGoogleSignIn = async () => {
+    setIsAuthLoading(true);
+    try {
+      const user = await signInWithGoogle();
+      setGoogleUser(user);
+      setDriveSyncStatus('loading');
+
+      const driveData = await loadWorkspaceFromDrive(user.accessToken);
+      if (driveData) {
+        if (Array.isArray(driveData.history)) {
+          setHistory(deduplicateHistory(driveData.history));
+        }
+        // Restore Drive grid if local grid is currently empty
+        if (!hasAnyRowData(rows) && Array.isArray(driveData.rows) && driveData.rows.length > 0) {
+          syncRowIdCounter(driveData.rows);
+          setRows(driveData.rows);
+          setEnableImageExtraction(Boolean(driveData.enableImageExtraction));
+        }
+        if (
+          Array.isArray(driveData.colorCodeRows) &&
+          driveData.colorCodeRows.length > 0 &&
+          colorCodeRows.every((r) => !r.colorName.trim() && !r.imageUrl.trim())
+        ) {
+          setColorCodeRows(driveData.colorCodeRows);
+        }
+      }
+
+      driveHydratedRef.current = true;
+      setDriveSyncStatus('synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      window.alert(msg);
+      setDriveSyncStatus('idle');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleGoogleSignOut = () => {
+    if (googleUser) {
+      signOutGoogle(googleUser.accessToken);
+    }
+    driveHydratedRef.current = false;
+    setGoogleUser(null);
+    setHistory([]);
+    setDriveSyncStatus('idle');
+    if (tab === 'history') {
+      setTab('entry');
+    }
+  };
+
   const archiveCurrentBatch = (
     reason: 'Reset All' | 'Manual Save',
     title: string,
     authorName: string,
     ticketLinks: string[]
   ): 'empty' | 'merged' | 'saved' => {
+    if (!googleUser) return 'empty';
     if (!hasAnyRowData(rows)) return 'empty';
 
     const currentSql = buildOrderedSql(rows);
@@ -275,10 +346,24 @@ export default function ColpWorkspace() {
       setTab('entry');
       return;
     }
+
+    // Guest mode: no History archive, just confirm & clear
+    if (!googleUser) {
+      if (!window.confirm('Reset the workspace grid? (Sign in with Google to save History in Drive.)')) {
+        return;
+      }
+      localStorage.removeItem(STORAGE_KEY);
+      setRows([createEmptyRow()]);
+      setEnableImageExtraction(false);
+      setTab('entry');
+      return;
+    }
+
     setMetadataModalMode('reset');
   };
 
   const handleSaveCurrentBatch = () => {
+    if (!googleUser) return;
     if (!hasAnyRowData(rows)) {
       window.alert('The grid is empty—enter some data first before saving a batch.');
       return;
@@ -351,9 +436,10 @@ export default function ColpWorkspace() {
   };
 
   const handleClearHistory = () => {
-    if (!window.confirm('Delete all saved History batches permanently?')) return;
+    if (!window.confirm('Delete all saved History batches from your Google Drive permanently?')) {
+      return;
+    }
     setHistory([]);
-    localStorage.removeItem(HISTORY_STORAGE_KEY);
   };
 
   const imageCount = countValidImageRows(rows);
@@ -448,6 +534,10 @@ export default function ColpWorkspace() {
         colorCodeCount={colorCodeCount}
         historyCount={history.length}
         onResetAll={handleResetAll}
+        googleUser={googleUser}
+        isAuthLoading={isAuthLoading}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={handleGoogleSignOut}
       />
 
       <main className="mx-auto w-full max-w-[1600px] flex-1 space-y-4 p-4 sm:p-5">
@@ -540,10 +630,41 @@ export default function ColpWorkspace() {
               Share
             </button>
 
-            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 sm:inline-flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Auto-Saved
-            </span>
+            {/* Drive Sync Status Badge */}
+            {googleUser ? (
+              <span
+                className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 sm:inline-flex ${
+                  driveSyncStatus === 'error'
+                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                    : driveSyncStatus === 'saving' || driveSyncStatus === 'loading'
+                    ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {driveSyncStatus === 'saving' || driveSyncStatus === 'loading' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : driveSyncStatus === 'error' ? (
+                  <AlertTriangle className="h-3 w-3" />
+                ) : (
+                  <Cloud className="h-3 w-3" />
+                )}
+                {driveSyncStatus === 'loading'
+                  ? 'Loading Drive...'
+                  : driveSyncStatus === 'saving'
+                  ? 'Syncing Drive...'
+                  : driveSyncStatus === 'error'
+                  ? 'Drive Sync Error (Re-sign in)'
+                  : 'Drive Synced'}
+              </span>
+            ) : (
+              <span
+                title="Sign in with Google to permanently save History in your Google Drive"
+                className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-slate-600 sm:inline-flex"
+              >
+                <CloudOff className="h-3 w-3" />
+                Guest Mode
+              </span>
+            )}
           </div>
         </div>
 
@@ -573,16 +694,30 @@ export default function ColpWorkspace() {
         {tab === 'color_codes' && (
           <ColorCodeDownloader rows={colorCodeRows} setRows={setColorCodeRows} />
         )}
-        {tab === 'history' && (
-          <HistoryViewer
-            history={history}
-            maxHistory={MAX_HISTORY_BATCHES}
-            onSaveCurrentBatch={handleSaveCurrentBatch}
-            onRestoreBatch={handleRestoreBatch}
-            onShareBatch={handleOpenHistoryShare}
-            onDeleteBatch={handleDeleteBatch}
-            onClearHistory={handleClearHistory}
-          />
+        {tab === 'history' && googleUser && (
+          <div className="space-y-3">
+            {/* Google Drive Storage Notice */}
+            <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs">
+              <FolderLock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p className="leading-relaxed">
+                <strong>Stored Safely in Your Google Drive:</strong> Your workspace &amp; batch
+                history are saved in the <strong>COLP Data Hub History</strong> folder inside your
+                Google Drive (<code>colp-history.json</code>), so CCleaner or clearing browser
+                cache will never erase your data. <strong>Do not delete that folder</strong> from
+                Google Drive, or your saved history will be permanently lost.
+              </p>
+            </div>
+
+            <HistoryViewer
+              history={history}
+              maxHistory={MAX_HISTORY_BATCHES}
+              onSaveCurrentBatch={handleSaveCurrentBatch}
+              onRestoreBatch={handleRestoreBatch}
+              onShareBatch={handleOpenHistoryShare}
+              onDeleteBatch={handleDeleteBatch}
+              onClearHistory={handleClearHistory}
+            />
+          </div>
         )}
       </main>
 

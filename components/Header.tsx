@@ -7,11 +7,15 @@ import {
   HelpCircle,
   History,
   ImageDown,
+  Loader2,
+  LogIn,
+  LogOut,
   Palette,
   RotateCcw,
   Table2,
 } from 'lucide-react';
 import { ActiveTab } from '@/types/colp';
+import { GoogleUser } from '@/lib/google-drive-storage';
 import { HelpModal } from '@/components/HelpModal';
 
 interface HeaderProps {
@@ -22,6 +26,10 @@ interface HeaderProps {
   colorCodeCount?: number;
   historyCount: number;
   onResetAll: () => void;
+  googleUser: GoogleUser | null;
+  isAuthLoading?: boolean;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
 }
 
 export function Header({
@@ -32,6 +40,10 @@ export function Header({
   colorCodeCount = 0,
   historyCount,
   onResetAll,
+  googleUser,
+  isAuthLoading = false,
+  onGoogleSignIn,
+  onGoogleSignOut,
 }: HeaderProps) {
   const [showHelp, setShowHelp] = useState(false);
 
@@ -156,35 +168,90 @@ export function Header({
               </span>
             </button>
 
-            <button onClick={() => setTab('history')} className={navBtnClass(tab === 'history')}>
-              <History
-                className={`h-3.5 w-3.5 icon-hover-rewind ${
-                  tab === 'history' ? 'icon-active-rewind' : ''
-                }`}
-              />
-              <span>History</span>
-              <span className={badgeClass(tab === 'history')}>{historyCount}</span>
-            </button>
+            {/* History Tab — Only visible when signed in with Google */}
+            {googleUser && (
+              <button onClick={() => setTab('history')} className={navBtnClass(tab === 'history')}>
+                <History
+                  className={`h-3.5 w-3.5 icon-hover-rewind ${
+                    tab === 'history' ? 'icon-active-rewind' : ''
+                  }`}
+                />
+                <span>History</span>
+                <span className={badgeClass(tab === 'history')}>{historyCount}</span>
+              </button>
+            )}
           </nav>
 
           {/* Right Actions */}
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* Optional Google Sign-In / Account Pill */}
+            {googleUser ? (
+              <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 py-1 pl-2 pr-1.5">
+                {googleUser.picture ? (
+                  <img
+                    src={googleUser.picture}
+                    alt={googleUser.name}
+                    referrerPolicy="no-referrer"
+                    className="h-5 w-5 rounded-full ring-1 ring-emerald-400/50"
+                  />
+                ) : (
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white">
+                    {googleUser.name.charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span
+                  title={`Signed in as ${googleUser.email} — History synced to Google Drive`}
+                  className="hidden max-w-[110px] truncate text-xs font-semibold text-emerald-200 lg:inline"
+                >
+                  {googleUser.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={onGoogleSignOut}
+                  title="Sign out of Google Drive sync"
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-800/90 px-2 py-1 text-[11px] font-semibold text-slate-300 transition hover:bg-rose-600 hover:text-white"
+                >
+                  <LogOut className="h-3 w-3" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isAuthLoading}
+                onClick={onGoogleSignIn}
+                title="Optional: Sign in with Google to permanently save History in your Google Drive"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:border-cyan-300 hover:bg-cyan-500/25 hover:text-white disabled:opacity-60"
+              >
+                {isAuthLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="h-3.5 w-3.5" />
+                )}
+                <span>{isAuthLoading ? 'Signing in...' : 'Google Sign In'}</span>
+              </button>
+            )}
+
             <button
               onClick={onResetAll}
-              title="Save batch to History & reset workspace"
+              title={
+                googleUser
+                  ? 'Save batch to Google Drive History & reset workspace'
+                  : 'Reset workspace grid'
+              }
               className="group inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:border-rose-400/60 hover:bg-rose-500/25 hover:text-white"
             >
               <RotateCcw className="h-3.5 w-3.5 transition-transform duration-300 group-hover:-rotate-180" />
-              <span>Reset All</span>
+              <span className="hidden md:inline">Reset All</span>
             </button>
 
             <button
               onClick={() => setShowHelp(true)}
               title="View shortcuts and help guide"
-              className="group inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:bg-slate-700 hover:text-white"
+              className="group inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:bg-slate-700 hover:text-white"
             >
               <HelpCircle className="h-3.5 w-3.5 text-cyan-400 transition-transform group-hover:scale-110" />
-              <span className="hidden sm:inline">Help</span>
+              <span className="hidden xl:inline">Help</span>
             </button>
           </div>
         </div>
